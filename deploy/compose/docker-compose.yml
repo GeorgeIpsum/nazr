@@ -2,7 +2,7 @@ name: nazr
 
 services:
   certgen:
-    image: alpine/openssl:3.5.9
+    image: alpine/openssl:3.5.10
     entrypoint: ["/bin/sh", "/certgen.sh"]
     volumes:
       - ./certgen.sh:/certgen.sh:ro
@@ -10,7 +10,7 @@ services:
     restart: "no"
 
   postgres:
-    image: postgres:17.11-alpine
+    image: postgres:18.6-alpine
     environment:
       POSTGRES_USER: nazr
       POSTGRES_PASSWORD: nazr
@@ -36,7 +36,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7.4.11-alpine
+    image: redis:8.12.0-alpine
     profiles: ["redis"]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
