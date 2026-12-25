@@ -96,6 +96,14 @@ docker compose -f docker-compose.yml -f compose.ghcr.yml up -d
 
 The override clears `NAZR_TLS_CERT_FILE` and `NAZR_TLS_KEY_FILE` (nazr prefers cert files over ACME, and an empty value in `.env` would fall back to the base file's default), stores the ACME account and certificate under `/data/acme` on the `nazrdata` volume, and drops the `certgen` dependency. Ports 80 and 443 must be reachable from the internet, and `NAZR_HTTP_ADDR` must stay `:80`: it serves the ACME HTTP-01 challenge.
 
+Releases after v0.1.0 carry a build provenance attestation. Check an image against it with:
+
+```bash
+gh attestation verify oci://ghcr.io/georgeipsum/nazr:<tag> --repo GeorgeIpsum/nazr
+```
+
+v0.1.0 predates attestations, so it has none. Pinning `NAZR_VERSION` to a release tag is the recommended setting.
+
 ## Teardown
 
 ```bash

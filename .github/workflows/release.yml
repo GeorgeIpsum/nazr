@@ -4,23 +4,37 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: read
-  packages: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   image:
+    name: image
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+      packages: write # push the image to ghcr.io
+      id-token: write # Sigstore signing certificate for the attestation
+      attestations: write # store the build provenance attestation
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       # The widget is embedded in the binary: build it and sync it into
       # apps/api/internal/widgetassets/assets (part of the docker context).
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: pnpm build --filter=@nazr/widget
       - run: pnpm --filter @nazr/api sync-widget
@@ -38,38 +52,54 @@ jobs:
           flavor: latest=false
           tags: |
             type=raw,value=${{ github.ref_name }}
-            type=raw,value=latest
-      - uses: docker/build-push-action@v7.4.0
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+      - id: build
+        uses: docker/build-push-action@v7.4.0
         with:
           context: apps/api
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: mode=max
+          sbom: true
           build-args: VERSION=${{ github.ref_name }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - uses: actions/attest@v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/nazr
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for organization-owned repositories.
+          create-storage-record: false
 
   npm:
+    name: npm
+    # Off until the owner sets the repository variable NPM_PUBLISH to "true".
+    if: vars.NPM_PUBLISH == 'true'
     runs-on: ubuntu-latest
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       # @nazr/api is Go and ships as the image above; this job has no Go toolchain.
       - run: pnpm build --filter='!@nazr/api'
       - name: Publish @nazr/thumbmark
-        if: env.NPM_TOKEN != ''
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm publish --filter @nazr/thumbmark --no-git-checks --access public
-      - name: Skip npm publish
-        if: env.NPM_TOKEN == ''
-        run: echo "::notice::NPM_TOKEN is not set; skipping npm publish"
+        run: |
+          set -euo pipefail
+          pnpm --filter @nazr/thumbmark pack --pack-destination "$RUNNER_TEMP/pack"
+          npm publish "$RUNNER_TEMP"/pack/*.tgz --access public
