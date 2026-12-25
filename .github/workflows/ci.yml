@@ -61,6 +61,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      GOFLAGS: -mod=readonly
       NAZR_TEST_REQUIRE_DB: "1"
       NAZR_TEST_DATABASE_URL: postgres://nazr:nazr@localhost:5432/nazr?sslmode=disable
     steps:
@@ -78,6 +79,16 @@ jobs:
           cache-dependency-path: apps/api/go.sum
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @nazr/api lint
+      - name: Go modules are verified and tidy
+        working-directory: apps/api
+        env:
+          GOWORK: "off"
+        run: |
+          go mod verify
+          go mod tidy -diff
+      - name: govulncheck
+        working-directory: apps/api
+        run: go tool govulncheck ./...
       - run: go test -race ./...
         working-directory: apps/api
 
