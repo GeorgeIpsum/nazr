@@ -5,3 +5,18 @@ packages:
 
 catalog:
   "@types/node": "26.6.5"
+
+# Supply-chain settings (https://pnpm.io/settings).
+# Refuse versions published less than three days ago. For an urgent fix, list
+# the exact package under minimumReleaseAgeExclude in the same change.
+minimumReleaseAge: 4320
+# Refuse a version whose publish trust level is lower than an earlier version's.
+trustPolicy: no-downgrade
+# Transitive dependencies may only come from the registry.
+blockExoticSubdeps: true
+# An unreviewed build script fails the install instead of being skipped.
+strictDepBuilds: true
+# Neither package needs its script here: both ship prebuilt binaries as optional dependencies.
+allowBuilds:
+  "@parcel/watcher": false
+  esbuild: false
