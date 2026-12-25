@@ -3,5 +3,5 @@ packages:
   - "packages/*"
   - "!packages/jb"
 
-catalog: 
+catalog:
   "@types/node": "26.6.5"
