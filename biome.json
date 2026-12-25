@@ -23,6 +23,7 @@
       "!deploy",
       "!docs",
       "!pnpm-lock.yaml",
+      "!pnpm-workspace.yaml",
       "!.superpowers",
       "!**/testpage",
       "!**/test-results",
