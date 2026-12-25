@@ -362,7 +362,7 @@ func TestInsertEventAndPrune(t *testing.T) {
 	ages := []time.Duration{100 * time.Hour, 50 * time.Hour, time.Hour}
 	for i, age := range ages {
 		e := Event{ID: newID(), APIKeyID: k.ID, VisitorID: vid, Thumbmark: "tm", ClientHash: "ch",
-			IPHash: "iph", JA4: "j", JA4H: "jh", H2FP: "h2", UserAgent: "ua", Path: "/",
+			IPHash: "iph", JA4: "j", H2FP: "h2", UserAgent: "ua", Path: "/",
 			Classification: []byte(`{"bot":false}`), Signals: []byte(`[]`), CreatedAt: now.Add(-age)}
 		if i == 1 {
 			e.Nonce = "abc"
