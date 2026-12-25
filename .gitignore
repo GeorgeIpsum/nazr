@@ -19,3 +19,6 @@ apps/api/internal/widgetassets/assets/*
 
 # mise personal overrides
 mise.local.toml
+
+# internal audit report, tracked privately
+docs/superpowers/2026-12-25-unfinished-work.md
