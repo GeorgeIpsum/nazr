@@ -1,0 +1,8 @@
+# zizmor configuration (https://docs.zizmor.sh/configuration/).
+# CI runs the pedantic persona and fails on any finding. An ignore entry needs
+# a comment above it giving the reason. Format:
+#   rules:
+#     <audit-id>:
+#       ignore:
+#         - <workflow file name>:<line>
+rules: {}
