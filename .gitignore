@@ -22,3 +22,20 @@ mise.local.toml
 
 # internal audit report, tracked privately
 docs/superpowers/2026-12-25-unfinished-work.md
+
+# secrets and local state
+*.tfvars
+*.tfvars.json
+*.tfplan
+tfplan
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+
+# editors and OS
+.DS_Store
+.idea/
+.vscode/
+playwright-report/

@@ -1,0 +1,4 @@
+# empty NAZR_JA4DB_TOKEN= line in an env listing
+3754a3b83bfcf470e7520b23a21274c54d20c2c5:docs/configuration.md:generic-api-key:95
+# curl example with a $KEY placeholder
+3754a3b83bfcf470e7520b23a21274c54d20c2c5:docs/protocol.md:curl-auth-header:57

@@ -1,0 +1,12 @@
+title = "nazr"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Not scanned by this job"
+paths = ['''^packages/jb/''']
+
+[[allowlists]]
+description = "RFC 7515 appendix A test key, public by definition"
+paths = ['''^apps/api/internal/widgettoken/jws_test\.go$''']
