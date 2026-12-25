@@ -83,6 +83,10 @@ func TestThumbmarkHappyPath(t *testing.T) {
 	if resp["thumbmark"] != want {
 		t.Fatalf("thumbmark %v want %s", resp["thumbmark"], want)
 	}
+	returned := resp["components"].(map[string]any)
+	if got := fingerprint.Hash(fingerprint.Merge(client, filterLikeClient(returned, client, opts))); got != resp["thumbmark"] {
+		t.Fatalf("hash of the returned components %s, thumbmark %v", got, resp["thumbmark"])
+	}
 	// Chrome + stabilize private drops tls.extensions; the naive (browserless)
 	// filter would not, so the hash proves the client's browser was used.
 	if naive := fingerprint.Hash(fingerprint.Merge(client, fingerprint.Filter(server, opts))); naive == want {
@@ -97,8 +101,9 @@ func TestThumbmarkHappyPath(t *testing.T) {
 	if got := path(resp, "components", "h2", "fingerprint"); got != holder.H2.Fingerprint {
 		t.Fatalf("h2.fingerprint %v", got)
 	}
-	if got := path(resp, "components", "header", "ja4h"); got != httpfp.JA4HStable(r, order) {
-		t.Fatalf("header.ja4h %v", got)
+	hdr := path(resp, "components", "header").(map[string]any)
+	if _, ok := hdr["ja4h"]; ok {
+		t.Fatalf("header carries ja4h: %v", hdr)
 	}
 	if got := path(resp, "components", "ip", "address"); got != "203.0.113.42" {
 		t.Fatalf("ip.address %v", got)
@@ -167,11 +172,6 @@ func TestThumbmarkHappyPath(t *testing.T) {
 		ev.ClientHash != body["clientHash"] || ev.Path != "/" || ev.UserAgent != chromeUA ||
 		len(ev.Classification) == 0 || len(ev.Signals) == 0 || len(ev.Metadata) == 0 || ev.Components != nil {
 		t.Fatalf("event %+v", ev)
-	}
-	// events.ja4h keeps the full fingerprint; the component carries a_b.
-	if ev.JA4H != httpfp.JA4HFull(r, order) || strings.Count(ev.JA4H, "_") != 3 ||
-		!strings.HasPrefix(ev.JA4H, path(resp, "components", "header", "ja4h").(string)+"_") {
-		t.Fatalf("event ja4h %q", ev.JA4H)
 	}
 }
 
@@ -350,6 +350,9 @@ func TestStoreIPHashMode(t *testing.T) {
 	var comps map[string]any
 	if err := json.Unmarshal(ev.Components, &comps); err != nil || comps["header"] == nil || comps["system"] == nil {
 		t.Fatalf("components %s: %v", ev.Components, err)
+	}
+	if _, ok := comps["header"].(map[string]any)["ja4h"]; ok {
+		t.Fatalf("stored header carries ja4h: %s", ev.Components)
 	}
 }
 
@@ -760,10 +763,9 @@ func TestServerComponentsStringifiable(t *testing.T) {
 			_ = fingerprint.StableStringify(sc[k])
 		}()
 	}
-	// The header component's shape: cookie-free ja4h (two parts), the
-	// request's own lowercased order, and only present headers.
+	// The header component's shape: the request's own lowercased order, and only present headers.
 	hdr := sc["header"].(map[string]any)
-	want := []string{"ja4h", "order", "userAgent", "accept", "acceptEncoding", "acceptLanguage", "clientHints"}
+	want := []string{"order", "userAgent", "accept", "acceptEncoding", "acceptLanguage", "clientHints"}
 	if len(hdr) != len(want) {
 		t.Fatalf("header keys %v, want %v", hdr, want)
 	}
@@ -772,9 +774,6 @@ func TestServerComponentsStringifiable(t *testing.T) {
 			t.Fatalf("header.%s missing: %v", k, hdr)
 		}
 	}
-	if j := hdr["ja4h"].(string); strings.Count(j, "_") != 1 || j != httpfp.JA4HStable(r, testHeaderOrder) {
-		t.Fatalf("header.ja4h %q", j)
-	}
 	if o := hdr["order"].([]string); len(o) != len(testHeaderOrder) || o[0] != "host" {
 		t.Fatalf("header.order %v", o)
 	}
@@ -782,6 +781,14 @@ func TestServerComponentsStringifiable(t *testing.T) {
 	r.Header.Set("x-ja4", "t13d_x")
 	sc, _ = serverComponents(r, conn.HolderView{}, nil, cfg, netip.Addr{}, ipintel.Lookup{})
 	_ = fingerprint.StableStringify(sc)
+	ph := sc["header"].(map[string]any)
+	if _, ok := ph["ja4h"]; ok {
+		t.Fatalf("proxied header carries ja4h: %v", ph)
+	}
+	wantOrder := []string{"accept", "accept-encoding", "accept-language", "authorization", "content-type", "sec-ch-ua", "user-agent", "x-ja4"}
+	if !slices.Equal(ph["order"].([]string), wantOrder) {
+		t.Fatalf("proxied header.order %v, want %v", ph["order"], wantOrder)
+	}
 	if _, ok := sc["ip"]; ok {
 		t.Fatal("invalid address must not produce an ip component")
 	}

@@ -394,9 +394,6 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 		Cohort:      cohort,
 		ID:          rid, APIKeyID: key.ID, VisitorID: vis.ID, Thumbmark: thumbmark, ClientHash: body.clientHash,
 		IPHash: ipHash, JA4: ja4, H2FP: h2fpStr, UserAgent: in.UserAgent, Path: body.path,
-		// The component (and so the hash) uses the cookie-free ja4h; the
-		// event keeps the complete fingerprint for analysis.
-		JA4H:     httpfp.JA4HFull(r, order),
 		Metadata: body.metadataRaw, CreatedAt: s.Now().UTC(),
 	}
 	// JA3 is event-only (not a component): it hashes the extension wire
