@@ -65,9 +65,9 @@ The API is at `https://localhost` with a self-signed certificate (use `curl -k`)
 | Client components (18) | 13 upstream plus 5 added by the fork: `webgpu`, `clienthints`, `clientrects`, `mediaqueries`, `privacy` (full list in [signals.md](docs/signals.md)) |
 | TLS                    | JA4 in the fingerprint; JA3 recorded in events only                                                                                                  |
 | HTTP/2                 | Akamai-style fingerprint                                                                                                                             |
-| HTTP headers           | JA4H (cookie-free in the fingerprint), header order                                                                                                  |
+| HTTP headers           | header order                                                                                                                                         |
 | IP intelligence        | MaxMind geo/ASN, Apple Private Relay, Tor exits, datacenter and VPN lists (v4 and v6); optional FoxIO JA4DB behind a token                           |
-| Deferred               | JA4T/TCP, QUIC/HTTP3, extension detection, Private Access Tokens                                                                                     |
+| Deferred               | TCP capture, QUIC/HTTP3, extension detection, Private Access Tokens                                                                                  |
 
 ## TLS modes
 
@@ -82,6 +82,8 @@ The API is at `https://localhost` with a self-signed certificate (use `curl -k`)
 ## Licensing
 
 The repository is GPL-3.0 ([LICENSE](LICENSE)). `packages/thumbmark` is a fork of [ThumbmarkJS](https://github.com/thumbmarkjs/thumbmarkjs) and carries upstream's MIT notice in [LICENSE.upstream](packages/thumbmark/LICENSE.upstream); the fork's own additions are GPL-3.0.
+
+nazr implements JA4, which FoxIO publishes under BSD 3-Clause. Every other JA4+ method, JA4H and JA4T among them, is a FoxIO-licensed method under the FoxIO License 1.1. FoxIO-licensed methods are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The `main` branch and every release and image after v0.1.0 contain none of them. v0.1.0 computed JA4H with no flag, and its source remains in the git history and in the v0.1.0 tag.
 
 ## Project layout
 

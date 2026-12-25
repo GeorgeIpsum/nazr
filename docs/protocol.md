@@ -95,7 +95,6 @@ X-Request-Id: 01M5J6QG9G9MX939VCQPRHFD3D
     "header": {
       "accept": "*/*",
       "acceptLanguage": { "q": { "en-US": 1 }, "raw": "en-US" },
-      "ja4h": "po11nn09enus_4b194e84c1fa",
       "order": ["host", "accept", "x-api-key", "origin", "authorization", "content-type", "user-agent", "accept-language", "content-length"],
       "userAgent": "Mozilla/5.0 (Macintosh) Chrome/130"
     },
@@ -142,7 +141,6 @@ There is no `info.country` because no geo source was loaded, and no `tls` or `h2
 
 - `thumbmark`: murmur128 hex hash computed by the server over `merge(client components, filter(server components))`. The filter uses the same stabilization rules as the client; browser-specific rules use the client's `components.system.browser`. The client and server therefore agree on the hash.
 - `components`: the server-observed components, unfiltered. Keys: `tls`, `h2`, `header`, `ip` (see [signals.md](signals.md)). A key is absent when it could not be observed.
-- `components.header.ja4h`: the cookie-free JA4H, `ja4h_a_ja4h_b`. The cookie hashes (`ja4h_c`, `ja4h_d`) change whenever a cookie is set or rotated, so they stay out of the thumbmark. The stable form also normalizes the cookie-present and referer-present flags in `ja4h_a` to `n`, so the thumbmark does not change when a site sets its first cookie or when the referrer differs. The complete four-part JA4H, with the real flags, is stored in `events.ja4h`.
 - `info.ip_address` and `info.country` are omitted entirely (not zero-valued) when the address or country is unknown. The stock client tolerates both being absent.
 - `info.ip_address.ip_identifier`: first 16 hex characters of `sha256(NAZR_IP_HASH_SALT + address)`, a stable handle for grouping without exposing the address.
 - `info.classification`, `info.signals`: see [signals.md](signals.md). `signals` contains every evaluated signal, true or false.
@@ -337,10 +335,10 @@ Called by the host's backend. No `x-api-key` and no CORS; the key's verify secre
 Details and limits:
 
 - `terminate`: the `tls` component is built to be identical on every connection from the same browser. Chromium permutes its TLS extension order per connection, so `tls.extensions` is sorted ascending (JA4 sorts for the same reason) and JA3 / JA3 hash, which hash the wire order, are not part of the component or the response; the JA3 hash is kept in `events.ja3_hash`. TLS session tickets are disabled: a resuming TLS 1.3 ClientHello adds `pre_shared_key` (`0x0029`), which changes the JA4 extension count and hash of every returning browser. The cost is one full handshake per new connection, which is small because browsers reuse a single HTTP/2 connection for all requests to an origin.
-- `terminate`: HTTP/1.1 over TLS does not capture header order (Go's HTTP/1 server does not expose it behind `crypto/tls`), so `header.order` is the sorted header set and `ja4h` is computed from sorted header names. HTTP/2 connections keep the real order. Non-TLS bytes arriving on the TLS listener close the connection.
+- `terminate`: HTTP/1.1 over TLS does not capture header order (Go's HTTP/1 server does not expose it behind `crypto/tls`), so `header.order` is the sorted header set. HTTP/2 connections keep the real order. Non-TLS bytes arriving on the TLS listener close the connection.
 - `proxied`: the client IP is the rightmost address in the header that is not inside `NAZR_TRUSTED_PROXIES`; when every entry is trusted the leftmost is used, and an unparseable entry falls back to the connection address. Headers are trusted regardless of the peer, so the listener must be reachable only through the proxy. Anyone who can connect directly can forge `x-ja4` and the client IP.
 - `plain` and `proxied`: header order is captured for every HTTP/1.1 request head on a connection, so keep-alive connections a proxy reuses across different end users still give each request its own order. Sniffing stops for the rest of a connection after a chunked request body, a protocol upgrade or a head over 32 KiB; later requests on it fall back to sorted names.
-- Header order is per request in every mode. Each HTTP/2 header block is HPACK-decoded (with the connection's dynamic table) and each HTTP/1.1 head is queued; a request takes the queued entry whose method and header names match its own. When nothing matches, `header.order` is the sorted header set and `ja4h` uses sorted names. This keeps `header.order`, `ja4h` and so the thumbmark the same whether or not a CORS preflight opened the connection first.
+- Header order is per request in every mode. Each HTTP/2 header block is HPACK-decoded (with the connection's dynamic table) and each HTTP/1.1 head is queued; a request takes the queued entry whose method and header names match its own. When nothing matches, `header.order` is the sorted header set This keeps `header.order` and so the thumbmark the same whether or not a CORS preflight opened the connection first.
 - Server timeouts bound slow clients: `ReadHeaderTimeout` 10s, `ReadTimeout` 30s, `WriteTimeout` 30s, `IdleTimeout` 120s, 64 KiB of headers. They are what stops slowloris-style connections, which would otherwise hold the lazy ClientHello capture open.
 - `NAZR_HTTP_ADDR` is used only in `terminate` mode: it serves ACME HTTP-01 challenges and answers everything else with a 308 redirect to HTTPS. Set it to `off` to run without it.
 - Signals: `SIGHUP` reloads file-based certificates (`NAZR_TLS_CERT_FILE` and `NAZR_TLS_KEY_FILE`), which are also re-read every 12 hours; a failed reload keeps the previous certificate. In every other configuration `SIGHUP` is ignored. `SIGINT` and `SIGTERM` drain connections for up to 15 seconds.
@@ -447,3 +445,4 @@ The implementation is the source of truth where it differs from section 4 of the
 - `collect.source` is `none` (there is no JA4 to report); `header` is never emitted.
 - Preflight uses the global `NAZR_CORS_ORIGINS` for every key; the spec's "request Origin when the key allows it" applies only to real requests.
 - The `tls` component has no `ja3` / `ja3_hash` and its `extensions` list is sorted (the spec lists both JA3 fields and wire-order extensions). Chromium permutes the extension order per connection, so either would change the thumbmark between connections; the JA3 hash is stored in `events.ja3_hash` instead.
+- JA4H is a FoxIO-licensed method. It is behind a build-time feature flag and is not part of the public build without a usage or licensing agreement with FoxIO. The public build does not compute it, `components.header` has no `ja4h`, and `events.ja4h` is an unused column.

@@ -46,7 +46,7 @@ Testing notes:
 
 ### The server recomputes the thumbmark
 
-The client sends its components. The server adds its own components: `tls` (JA4 and sorted extensions), `h2` (Akamai HTTP/2 fingerprint), and `header` (stable cookie-free JA4H, header order, Accept-Language). It filters the merged set with the stabilization rules, stable-stringifies it, and hashes it (`apps/api/internal/server/thumbmark.go`). The demo e2e `hash-agreement` spec proves the server hash equals the client's in-page hash. Three things must stay in lockstep across languages:
+The client sends its components. The server adds its own components: `tls` (JA4 and sorted extensions), `h2` (Akamai HTTP/2 fingerprint), and `header` (header order, Accept-Language). It filters the merged set with the stabilization rules, stable-stringifies it, and hashes it (`apps/api/internal/server/thumbmark.go`). The demo e2e `hash-agreement` spec proves the server hash equals the client's in-page hash. Three things must stay in lockstep across languages:
 - **Stabilization rules.** `packages/thumbmark/src/options.ts` (`stabilizationExclusionRules`) is mirrored by `apps/api/internal/fingerprint/rules.go`. A rule added on one side must be added on the other. Server-only keys (`tls.*`, `header.*`) appear in both.
 - **Stable stringify and hashing.** `apps/api/internal/fingerprint` ports the client's `stableStringify`, its JS number formatting (`internal/jsnum`) and its UTF-16 key ordering, including lone surrogates (`surrogate.go`).
 - **Fixtures.** `pnpm --filter @nazr/thumbmark fixtures` generates `apps/api/testdata/fixtures/*.json` from the real client code, and the Go tests assert against them. Regenerate and commit after changing client components, stringify, or filtering. CI fails if they drift.
@@ -68,7 +68,7 @@ Don't "fix" these without reading the spec:
 - **TLS session tickets are disabled.** Resumed handshakes change JA4.
 - **`tls.extensions` are sorted.**
 - **JA3 is event-only.** It is not in the hash.
-- **The stable JA4H drops cookies.** It also normalizes the cookie and referer flags to `nn`. The full JA4H is stored on events.
+- **FoxIO-licensed methods are behind a build-time feature flag and are not part of the public build.** Every JA4+ method except JA4 (JA4H, JA4T and the rest) is under the FoxIO License 1.1. In nazr these methods are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The flag and the code behind it are not on `main`: they belong to the unpublished branch `ja4plus`. JA4H was removed from `main`: the `header` component has no `ja4h`, and `events.ja4h` is an unused column that new rows leave empty. Do not add JA4H, JA4T or any other JA4+ method except JA4 to `main`, and do not add a build tag, a setting, a stub or test vectors for one. A document on `main` that names one of these methods says the same in these words (`docs/superpowers/specs/2026-12-25-ja4plus-architecture-design.md`, sections 7.6 and 22).
 - **The beacon records UA↔JA4 only when the thumbmark matches a recent event** from the same IP hash.
 
 ### Client fork (packages/thumbmark)

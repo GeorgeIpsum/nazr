@@ -20,14 +20,12 @@ A component whose browser API is unavailable is omitted; `privacy` is always pre
 |---|---|---|
 | `tls` | TLS terminated here (full), or `proxied` mode with a JA4 header (only `ja4`) | `version`, `ja4`, `ja4_r`, `ciphers`, `extensions` (sorted ascending), `sig_algs`, `groups`, `sni`, `alpn`. GREASE values are dropped from the lists. JA3 is not included (see below) |
 | `h2` | `terminate` mode, HTTP/2 connection | `fingerprint` (Akamai-style string), `settings`, `window_update`, `priorities`, `pseudo_header_order` |
-| `header` | always | `ja4h` (cookie-free `ja4h_a_ja4h_b`; see below), `order` (lowercased), `userAgent`, `accept`, `acceptEncoding`, `acceptLanguage` (`raw`, `q`), `clientHints`; absent headers are omitted |
+| `header` | always | `order` (lowercased), `userAgent`, `accept`, `acceptEncoding`, `acceptLanguage` (`raw`, `q`), `clientHints`; absent headers are omitted |
 | `ip` | the client address is known | `address`, `version`, `asn`, `as_org`, `country`, `region`, `city`, `tor`, `vpn`, `datacenter`, `private_relay` |
-
-`header.ja4h` drops JA4H's last two parts, the hashes of cookie names and cookie name=value pairs: a site setting or rotating a cookie would otherwise change the thumbmark of the same browser. The full four-part value is kept in `events.ja4h`. The cookie-present and referer-present flags in the `a` part are also normalized to `n`, so the thumbmark does not change when a site sets its first cookie or when the referrer differs; `events.ja4h` keeps the real flags.
 
 `tls` is the same on every connection from the same browser. Chromium permutes its TLS extension order per connection, so `tls.extensions` is sorted (as JA4 does) and JA3, which hashes the wire order, is left out of the component: the server stores the JA3 hash on the event only (`events.ja3_hash`). Session resumption is disabled in `terminate` mode because a resuming ClientHello adds `pre_shared_key` and would change JA4 for returning browsers.
 
-Header order is captured per request (each request's own HTTP/2 header block or HTTP/1.1 head) and depends on the TLS mode: `plain` captures HTTP/1.1 header order only; `terminate` captures it for HTTP/2 but not for HTTP/1.1 over TLS, where `ja4h` falls back to sorted header names; `proxied` sees whatever order the proxy forwards. See [Connection modes](protocol.md#connection-modes-and-fingerprint-capture).
+Header order is captured per request (each request's own HTTP/2 header block or HTTP/1.1 head) and depends on the TLS mode: `plain` captures HTTP/1.1 header order only; `terminate` captures it for HTTP/2 but not for HTTP/1.1 over TLS, where `header.order` falls back to sorted header names; `proxied` sees whatever order the proxy forwards. See [Connection modes](protocol.md#connection-modes-and-fingerprint-capture).
 
 ## Classification
 
@@ -131,6 +129,7 @@ Trace bounds: `shown_ms` and `click_ms` are 0 to 2^31; `moves` is 0 to 200; `pat
 
 - FoxIO's JA4 database is opt-in (`NAZR_JA4DB_URL`, `NAZR_JA4DB_TOKEN`) instead of a default-on public download, because it now requires an account.
 - `info.signals` lists all evaluated signals, true and false, rather than only the contributing ones.
+- JA4H is a FoxIO-licensed method. It is behind a build-time feature flag and is not part of the public build without a usage or licensing agreement with FoxIO. The public build does not compute it, `components.header` has no `ja4h`, and `events.ja4h` is an unused column.
 
 ## IP lists
 
