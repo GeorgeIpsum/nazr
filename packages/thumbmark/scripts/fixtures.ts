@@ -64,7 +64,6 @@ const serverMerge = {
         pseudo_header_order: [":method", ":authority", ":scheme", ":path"],
     },
     header: {
-        ja4h: "ge11cn20enus_a1b2c3d4e5f6_000000000000_000000000000",
         order: ["host", "connection", "user-agent", "accept", "accept-encoding", "accept-language"],
         userAgent:
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
