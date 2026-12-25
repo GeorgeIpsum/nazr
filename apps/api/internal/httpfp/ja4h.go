@@ -1,5 +1,3 @@
-// Package httpfp computes the JA4H HTTP client fingerprint and the `header`
-// fingerprint component.
 package httpfp
 
 import (
@@ -27,25 +25,6 @@ func httpVersion(r *http.Request) string {
 		return "10"
 	}
 	return "11"
-}
-
-// effectiveOrder returns the header names in wire order without pseudo
-// headers. When no capture is available (headerOrder empty) it falls back to
-// the sorted canonical keys of r.Header so output stays deterministic.
-func effectiveOrder(r *http.Request, headerOrder []string) []string {
-	out := make([]string, 0, len(headerOrder))
-	for _, h := range headerOrder {
-		if h != "" && !strings.HasPrefix(h, ":") {
-			out = append(out, h)
-		}
-	}
-	if len(headerOrder) == 0 {
-		for k := range r.Header {
-			out = append(out, k)
-		}
-		sort.Strings(out)
-	}
-	return out
 }
 
 func language(r *http.Request) string {
@@ -99,7 +78,7 @@ func JA4HFull(r *http.Request, headerOrder []string) string {
 		cookie = "c"
 	}
 	names := []string{}
-	for _, h := range effectiveOrder(r, headerOrder) {
+	for _, h := range EffectiveOrder(r, headerOrder) {
 		l := strings.ToLower(h)
 		if l == "referer" {
 			referer = "r"

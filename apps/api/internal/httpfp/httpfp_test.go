@@ -183,3 +183,21 @@ func TestClientHintsOmittedWhenAbsent(t *testing.T) {
 		t.Fatalf("%#v", ch)
 	}
 }
+
+func TestEffectiveOrder(t *testing.T) {
+	r, _ := chromeReq()
+	got := EffectiveOrder(r, []string{":method", "Host", "", "accept-language", ":path", "User-Agent"})
+	if !reflect.DeepEqual(got, []string{"Host", "accept-language", "User-Agent"}) {
+		t.Fatalf("captured order %v", got)
+	}
+	sorted := []string{"Accept", "Accept-Language", "Cookie", "Host", "Referer", "User-Agent"}
+	for _, in := range [][]string{nil, {}} {
+		a, b := EffectiveOrder(r, in), EffectiveOrder(r, in)
+		if !reflect.DeepEqual(a, sorted) || !reflect.DeepEqual(b, sorted) {
+			t.Fatalf("fallback for %#v: %v then %v", in, a, b)
+		}
+	}
+	if got := EffectiveOrder(r, []string{":method", ":path"}); got == nil || len(got) != 0 {
+		t.Fatalf("pseudo-only order %#v, want empty and no fallback", got)
+	}
+}

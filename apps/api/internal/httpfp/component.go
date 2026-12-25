@@ -44,7 +44,7 @@ func parseAcceptLanguage(raw string) map[string]any {
 // JA4HStable form; JA4HFull has the complete value.
 func Component(r *http.Request, headerOrder []string) map[string]any {
 	order := []string{}
-	for _, h := range effectiveOrder(r, headerOrder) {
+	for _, h := range EffectiveOrder(r, headerOrder) {
 		order = append(order, strings.ToLower(h))
 	}
 	c := map[string]any{
