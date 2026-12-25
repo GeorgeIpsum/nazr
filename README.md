@@ -85,6 +85,8 @@ The repository is GPL-3.0 ([LICENSE](LICENSE)). `packages/thumbmark` is a fork o
 
 nazr implements JA4, which FoxIO publishes under BSD 3-Clause. Every other JA4+ method, JA4H and JA4T among them, is a FoxIO-licensed method under the FoxIO License 1.1. FoxIO-licensed methods are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The `main` branch and every release and image after v0.1.0 contain none of them. v0.1.0 computed JA4H with no flag, and its source remains in the git history and in the v0.1.0 tag.
 
+Vulnerability reports go through [SECURITY.md](SECURITY.md). Contribution rules, including the one on FoxIO-licensed methods, are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Project layout
 
 ```

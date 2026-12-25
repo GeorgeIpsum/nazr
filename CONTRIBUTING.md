@@ -2,10 +2,11 @@
 
 ## Toolchain
 
-- Node 22 (`.node-version`) and pnpm 10
-- Go 1.26
+- Node 26 (exact version in `.node-version`; `mise install` provides Node and pnpm)
+- pnpm 10.27.0 (`packageManager` in `package.json`)
+- Go 1.26 (exact version in `apps/api/go.mod`)
 - Docker (compose smoke test, API tests that start Postgres)
-- Terraform ≥ 1.9 (CI uses 1.14.x) and tflint (only for `deploy/terraform`)
+- Terraform >= 1.9 (CI uses 1.14.9) and tflint, for `deploy/terraform` only
 
 ## Commands
 
@@ -14,7 +15,7 @@ Run from the repository root:
 ```bash
 pnpm install
 pnpm lint            # per-package linters (Biome, gofmt, go vet, staticcheck)
-pnpm lint:biome      # Biome across the whole repo
+pnpm lint:biome      # Biome on workspace sources, root files and .github; docs/, deploy/ and packages/jb are excluded in biome.json
 pnpm typecheck       # builds dependency packages first, so it works on a fresh clone
 pnpm test
 pnpm build
@@ -22,7 +23,13 @@ pnpm build
 
 - `pnpm --filter @nazr/api test` runs the Go tests. They need Docker, or set `NAZR_TEST_DATABASE_URL` to an existing PostgreSQL.
 - `pnpm --filter @nazr/demo test:e2e` runs the Playwright end-to-end tests.
-- `pnpm smoke:compose` brings up the compose stack and runs the smoke script (needs Docker, `curl`, `jq`).
+
+## Testing
+
+- Go tests start Postgres in Docker or use `NAZR_TEST_DATABASE_URL`. Without either, the store tests skip silently unless `NAZR_TEST_REQUIRE_DB=1` (CI sets it).
+- Demo e2e needs Postgres and refuses to run when something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It builds `apps/api/bin/nazr` only when missing, so rebuild with `pnpm --filter @nazr/api build` after Go changes. It also needs `pnpm build --filter=@nazr/widget` first.
+- Client e2e needs a fresh `pnpm --filter @nazr/thumbmark build`. CI runs only `e2e/obfuscated-umd.spec.ts`, because the other specs call a live third-party API.
+- Compose smoke test: `pnpm smoke:compose` does not start the stack. Build the widget (`pnpm build --filter=@nazr/widget`, `pnpm --filter @nazr/api sync-widget`), start the stack with `docker compose -f deploy/compose/docker-compose.yml up -d --build`, then run `pnpm smoke:compose` (needs `curl` and `jq`). It runs 21 checks and then runs `down -v`, which deletes the stack's volumes, unless `KEEP=1` is set.
 
 ## Fixtures
 
@@ -44,13 +51,39 @@ pnpm --filter @nazr/thumbmark upstream:diff [tag]
 
 It clones the tag, normalises it with this repo's Biome config so the diff is not formatting noise, and prints a unified diff. It is an inspection tool; apply changes by hand and update `UPSTREAM`.
 
+## Dependencies and supply chain
+
+- Installs use `pnpm install --frozen-lockfile`. `pnpm-workspace.yaml` refuses versions younger than three days (`minimumReleaseAge`), trust downgrades (`trustPolicy`; there are no exceptions, and adding one needs the maintainer's agreement), non-registry transitive dependencies (`blockExoticSubdeps`) and unreviewed build scripts (`strictDepBuilds`). For an urgent fix, add the exact package to `minimumReleaseAgeExclude` in the same pull request and say why.
+- A new dependency with a build script must be added to `allowBuilds` with `true` or `false` and a reason.
+- CI runs `pnpm audit --prod --audit-level high`. When it fails on an advisory unrelated to your change, the fix is a bump of the affected package in its own commit (through an `overrides` entry with a comment when the package is transitive). If no fixed version exists, tell the maintainer; do not weaken the step in the same pull request.
+- Actions are locked in `.github/workflows/actions.lock`. After adding or changing any `uses:` line, run `gh actions-lock` (GitHub CLI extension `github/gh-actions-lock`) and commit the lockfile. Never edit it by hand. Dependabot regenerates the matching lockfile entry in its own pull requests; if one arrives without it, run `gh actions-lock` on that branch.
+- CI lints workflows with actionlint and zizmor (pedantic persona). An ignore goes in `.github/zizmor.yml` with a reason.
+- The Go job runs `go mod verify`, `go mod tidy -diff` and `go tool govulncheck ./...`. When govulncheck fails on an advisory unrelated to your change, the fix is a module or Go version bump in its own commit.
+- Versions Dependabot does not update, bumped by hand: `.node-version`; `packageManager` and `mise.toml` (keep both in step); the Go version in `apps/api/go.mod` and `go.work` together with the `golang` tag in `apps/api/Dockerfile`; the `# syntax=` digest on line 1 of `apps/api/Dockerfile`; govulncheck (`go get -tool golang.org/x/vuln/cmd/govulncheck@<version>` in `apps/api`); the Postgres service image digest in `ci.yml`; and the actionlint, zizmor, gitleaks and Terraform versions in `ci.yml`.
+
+## Secrets
+
+Never commit credentials, `.env` files, keys, certificates, `*.tfvars` or state. CI runs gitleaks; a false positive goes in `.gitleaksignore` with a comment.
+
 ## Commits
 
-`type(scope): subject`, with type one of `feat`, `fix`, `chore`, `docs`, `test` and scope one of `thumbmark`, `api`, `demo`, `deploy`, `docs`, `ci`. Example: `fix(api): cache visitor totals per key`.
+`type(scope): subject`, with type one of `feat`, `fix`, `chore`, `docs`, `test` and scope one of `thumbmark`, `api`, `demo`, `widget`, `deploy`, `docs`, `ci`. Example: `fix(api): cache visitor totals per key`. Commits must be signed (GPG or SSH): `main` rejects unsigned commits.
 
-## Reviews and design history
+## Pull requests
 
-Changes are reviewed against the design spec; specs and implementation plans live in [docs/superpowers/](docs/superpowers/).
+Changes arrive as pull requests against `main`. All CI checks must pass. Workflows from forks wait for the maintainer's approval before they run. Changes are reviewed against the design spec; specs and implementation plans live in [docs/superpowers/](docs/superpowers/).
+
+## FoxIO-licensed methods
+
+JA4, the TLS client fingerprint, is the only JA4+ method in the public build. Every other JA4+ method is a FoxIO-licensed method. FoxIO-licensed methods are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. Pull requests that add a FoxIO-licensed method to `main`, or a build tag, a setting, a stub or test vectors for one, are declined.
+
+## packages/jb
+
+`packages/jb` is not open to contributions. Do not open pull requests that add, change or remove anything under it, and do not include it in repository-wide refactors or formatting changes.
+
+## Security
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues or pull requests.
 
 ## Licensing
 

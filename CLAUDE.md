@@ -13,11 +13,11 @@ Run from the repository root unless noted.
 ```bash
 pnpm install
 pnpm lint            # per-package: Biome for TS, gofmt + go vet + staticcheck for Go
-pnpm lint:biome      # Biome across the whole repo, including Markdown
+pnpm lint:biome      # Biome on workspace sources, root files and .github (docs/, deploy/ and packages/jb are excluded)
 pnpm typecheck       # builds dependency packages first (turbo ^build)
 pnpm test
 pnpm build
-pnpm smoke:compose   # brings up the compose stack, runs 21 checks, tears down (KEEP=1 keeps it)
+pnpm smoke:compose   # runs 21 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
 ```
 
 Single tests:
