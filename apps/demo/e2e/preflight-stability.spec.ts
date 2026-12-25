@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { openDemo, run } from "./helpers";
 
-// Regression for the Critical defect where header.order / header.ja4h on a request that
+// Regression for the Critical defect where header.order on a request that
 // followed a cached CORS preflight differed from the first request (headers of the
 // preflight leaked into the fingerprint).
 function expectPostHeaders(order: unknown): void {
@@ -34,7 +34,7 @@ test("thumbmark is stable with and without a cached preflight, and on a new conn
   expectPostHeaders(header(first).order);
   expectPostHeaders(header(second).order);
   expect(header(second).order).toEqual(header(first).order);
-  expect(header(second).ja4h).toBe(header(first).ja4h);
+  expect(header(first)).not.toHaveProperty("ja4h");
   await ctxA.close();
 
   // Brand-new context: new connection and a fresh preflight.
