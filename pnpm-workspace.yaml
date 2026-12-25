@@ -4,7 +4,7 @@ packages:
   - "!packages/jb"
 
 catalog:
-  "@types/node": "26.6.5"
+  "@types/node": "26.6.12"
 
 # Supply-chain settings (https://pnpm.io/settings).
 # Refuse versions published less than three days ago. For an urgent fix, list
