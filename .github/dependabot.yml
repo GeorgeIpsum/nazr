@@ -4,6 +4,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 7
     groups:
       npm:
         patterns: ["*"]
@@ -12,6 +17,11 @@ updates:
     directory: /apps/api
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+      semver-minor-days: 7
+      semver-patch-days: 7
     groups:
       gomod:
         patterns: ["*"]
@@ -20,6 +30,8 @@ updates:
     directory: /apps/api
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       docker:
         patterns: ["*"]
@@ -27,6 +39,8 @@ updates:
     directory: /deploy/compose
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       docker:
         patterns: ["*"]
@@ -34,6 +48,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -44,6 +60,8 @@ updates:
       - /deploy/terraform/aws/examples/*
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       terraform:
         patterns: ["*"]
