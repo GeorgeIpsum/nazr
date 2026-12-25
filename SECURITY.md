@@ -24,7 +24,7 @@ Out of scope:
 
 ## Verifying a release
 
-Release images carry a build provenance attestation. To verify one:
+Images of releases after v0.1.0 carry a build provenance attestation. v0.1.0 predates attestations. To verify one:
 
 ```bash
 gh attestation verify oci://ghcr.io/georgeipsum/nazr:<tag> --repo GeorgeIpsum/nazr
