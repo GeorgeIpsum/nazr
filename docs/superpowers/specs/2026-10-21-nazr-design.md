@@ -3,6 +3,12 @@
 Date: 2026-10-21
 Status: approved for planning
 
+> **Amendment, 2026-12-25.** JA4H and JA4T are FoxIO-licensed methods. In nazr they are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The passages below are to be read with that. The decision and the removal are described in [2026-12-25-ja4plus-architecture-design.md](2026-12-25-ja4plus-architecture-design.md).
+>
+> - JA4T: section 2 and section 18, where it is a non-goal and deferred.
+> - JA4H: the `httpfp` row of section 3.1, the proxied-mode bullet of section 5 ("JA4H computed locally"), section 5.3 (the JA4H definition and `ja4h` in the `header` component), the `ja4h` column of `events` in section 11, and the JA4H vectors of section 17. JA4H was built into `main`. Phase 0 of the 2026-12-25 document removed it: the `header` component has no `ja4h`, `events.ja4h` is unused, and the JA4H vectors are no longer wanted on `main`.
+
+
 ## 1. Purpose
 
 nazr is a self-hostable browser fingerprinting service. It consists of:
