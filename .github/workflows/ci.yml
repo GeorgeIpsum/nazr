@@ -7,16 +7,21 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Superseded pull request runs are cancelled; every push to main runs to completion.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   ts:
+    name: ts
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -36,10 +41,12 @@ jobs:
           if-no-files-found: error
 
   go:
+    name: go
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17.11-alpine
+        image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
         env:
           POSTGRES_USER: nazr
           POSTGRES_PASSWORD: nazr
@@ -56,6 +63,8 @@ jobs:
       NAZR_TEST_DATABASE_URL: postgres://nazr:nazr@localhost:5432/nazr?sslmode=disable
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -71,9 +80,13 @@ jobs:
         working-directory: apps/api
 
   fixtures:
+    name: fixtures
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -85,10 +98,13 @@ jobs:
         run: git diff --exit-code apps/api/testdata/fixtures
 
   compose:
+    name: compose
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
       # The smoke image embeds the widget: build and sync it before the docker build.
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
@@ -113,11 +129,12 @@ jobs:
         run: docker compose -f deploy/compose/docker-compose.yml --profile redis --profile dev down -v || true
 
   e2e:
+    name: e2e
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17.11-alpine
+        image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
         env:
           POSTGRES_USER: nazr
           POSTGRES_PASSWORD: nazr
@@ -133,6 +150,8 @@ jobs:
       NAZR_E2E_DATABASE_URL: postgres://nazr:nazr@localhost:5432/nazr?sslmode=disable
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -166,12 +185,16 @@ jobs:
           if-no-files-found: ignore
 
   terraform:
+    name: terraform
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4.4.0
+        with:
+          persist-credentials: false
       - uses: hashicorp/setup-terraform@v3.1.2
         with:
-          terraform_version: 1.14.x
+          terraform_version: 1.14.9
           terraform_wrapper: false
       - uses: terraform-linters/setup-tflint@v6.3.2
         with:
@@ -183,7 +206,7 @@ jobs:
           set -euo pipefail
           for dir in deploy/terraform/aws deploy/terraform/aws/examples/minimal deploy/terraform/aws/examples/existing-vpc; do
             echo "::group::validate $dir"
-            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" init -backend=false -input=false -lockfile=readonly
             terraform -chdir="$dir" validate
             echo "::endgroup::"
           done
