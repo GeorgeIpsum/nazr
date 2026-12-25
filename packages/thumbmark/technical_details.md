@@ -59,6 +59,7 @@ The function is included in the fingerprint by the `factory.ts`
 ## What the factory.ts does
 
 The purpose of the `factory.ts` is to:
+
 1. **Define common interfaces** for fingerprint component functions
 2. **Manage built-in components** by importing and mapping all component functions
 3. **Handle user-registered components** through the `includeComponent` function
@@ -96,6 +97,7 @@ The main fingerprinting logic is in `src/functions/index.ts`:
 ### Component Resolution
 
 The `resolveClientComponents` function:
+
 1. Merges built-in and user-registered components
 2. Filters components based on `include`/`exclude` options
 3. Calls each component function with the current options
@@ -105,6 +107,7 @@ The `resolveClientComponents` function:
 ### Main Entry Point
 
 The `getThumbmark` function:
+
 1. Merges built-in and custom components
 2. Resolves all components with timing
 3. Optionally calls the API with timeout handling

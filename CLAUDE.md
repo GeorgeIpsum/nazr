@@ -36,6 +36,7 @@ pnpm --filter @nazr/demo test:e2e hash-agreement
 ```
 
 Testing notes:
+
 - Go store tests start Postgres in Docker, or use `NAZR_TEST_DATABASE_URL`. Without either they **skip silently** unless `NAZR_TEST_REQUIRE_DB=1`.
 - Demo e2e (`apps/demo/e2e/global-setup.ts`) starts a real `bin/nazr` and needs Postgres. It refuses to run if something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It builds `apps/api/bin/nazr` **only when missing**, so rebuild it (`pnpm --filter @nazr/api build`) after Go changes.
 - The Go build embeds the widget: `pnpm --filter @nazr/api build` runs `sync-widget` first, copying `packages/widget/dist` (loader, frame and proof-of-work worker bundles) into `apps/api/internal/widgetassets/assets/` (git-ignored). Without a built widget it warns and the widget routes return 404. Demo e2e (which needs Postgres) serves `packages/widget/dist` through `NAZR_WIDGET_DIR`, so run `pnpm build --filter=@nazr/widget` first.
@@ -47,6 +48,7 @@ Testing notes:
 ### The server recomputes the thumbmark
 
 The client sends its components. The server adds its own components: `tls` (JA4 and sorted extensions), `h2` (Akamai HTTP/2 fingerprint), and `header` (header order, Accept-Language). It filters the merged set with the stabilization rules, stable-stringifies it, and hashes it (`apps/api/internal/server/thumbmark.go`). The demo e2e `hash-agreement` spec proves the server hash equals the client's in-page hash. Three things must stay in lockstep across languages:
+
 - **Stabilization rules.** `packages/thumbmark/src/options.ts` (`stabilizationExclusionRules`) is mirrored by `apps/api/internal/fingerprint/rules.go`. A rule added on one side must be added on the other. Server-only keys (`tls.*`, `header.*`) appear in both.
 - **Stable stringify and hashing.** `apps/api/internal/fingerprint` ports the client's `stableStringify`, its JS number formatting (`internal/jsnum`) and its UTF-16 key ordering, including lone surrogates (`surrogate.go`).
 - **Fixtures.** `pnpm --filter @nazr/thumbmark fixtures` generates `apps/api/testdata/fixtures/*.json` from the real client code, and the Go tests assert against them. Regenerate and commit after changing client components, stringify, or filtering. CI fails if they drift.
@@ -56,6 +58,7 @@ Component keys and option names are wire format. The stock `@thumbmarkjs/thumbma
 ### Connection capture (apps/api/internal)
 
 `conn` peeks the TLS ClientHello before the handshake and tees HTTP/2 frames via `TLSNextProto["h2"]`. It also parses PROXY protocol v2 and records per-request header order in a `Holder`. `tlsfp`, `h2fp` and `httpfp` turn those bytes into fingerprints. `NAZR_TLS_MODE` decides what is observable:
+
 - **`terminate`** captures everything.
 - **`proxied`** reads JA4 from the `x-ja4` header.
 - **`plain`** is HTTP/1.1 only, for local development and tests.
@@ -65,6 +68,7 @@ HTTP/1.1 over TLS has no header order. `classify` (with `ua`) applies the rule t
 ### Deliberate stability choices
 
 Don't "fix" these without reading the spec:
+
 - **TLS session tickets are disabled.** Resumed handshakes change JA4.
 - **`tls.extensions` are sorted.**
 - **JA3 is event-only.** It is not in the hash.

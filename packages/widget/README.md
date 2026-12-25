@@ -33,6 +33,7 @@ framework injects the loader outside the form (for example `next/script`, which 
 ## Build outputs
 
 `pnpm --filter @nazr/widget build` writes `dist/`:
+
 - `loader.js`: the loader, served at `/widget/v1/loader.js`.
 - `frame.<hash>.js`: the frame bundle; `<hash>` is the first 8 hex digits of its SHA-256.
 - `worker.<hash>.js`: the proof-of-work Web Worker, hashed the same way.
@@ -49,6 +50,7 @@ worker replies `{ counter }`, the smallest decimal counter for which `sha256(id 
 has at least `bits` leading zero bits (`"0"` when `bits <= 0`).
 
 Frame to parent (`postMessage`, targeted at `data-origin`, or `*` when absent):
+
 - `{ type: "nazr:challenge", id }`: sent first, once the challenge id is decoded.
 - `{ type: "nazr:interactive" }`: the frame is showing its click-to-verify box (see below). It comes before the terminal messages.
 - `{ type: "nazr:token", token }`: the server verdict was `pass` (or `interactive`, from the interactive step).

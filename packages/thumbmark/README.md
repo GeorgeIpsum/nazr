@@ -62,6 +62,7 @@ const tm = new Thumbmark({
 The hash is sent as a top-level `canvas_probe` field on `POST /thumbmark`, never inside `components`. The server stores it and, only if the operator enables `NAZR_CANVAS_PROBE_SCORING`, compares it with the visitor's cohort to raise `canvas_probe_anomaly`. See [signals.md](../../docs/signals.md#consumer-canvas-probe-and-the-entropy-report).
 
 **Builder beware.**
+
 - The probe contributes nothing to the thumbmark or visitor identity.
 - It is only as private as the bundle. Anyone who loads the page can read the routine and replay its output; the UMD obfuscation only slows that down.
 - A low-entropy routine (`too_low`) barely distinguishes visitors. A randomized one (`too_unique`) is useless as a consistency check and will produce noise.
