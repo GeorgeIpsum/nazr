@@ -1,0 +1,16 @@
+# Override: proxied mode on plain HTTP on 8080, as behind an edge that terminates TLS.
+# It has no default secret and refuses to start until NAZR_PROXY_SECRET is set, in .env
+# or in the environment: whoever knows the secret passes as the edge. See docs/deploy-proxied.md.
+#   docker compose -f docker-compose.yml -f compose.proxied.yml up -d
+services:
+  api:
+    environment:
+      NAZR_TLS_MODE: proxied
+      NAZR_LISTEN_ADDR: ":8080"
+      NAZR_HTTP_ADDR: "off" # the redirect listener is terminate-only; off also silences the "ignored" log line
+      NAZR_PROXY_SECRET_HEADER: ${NAZR_PROXY_SECRET_HEADER:-x-origin-verify}
+      NAZR_PROXY_SECRET: ${NAZR_PROXY_SECRET:?set NAZR_PROXY_SECRET to the secret the edge sends}
+      NAZR_CLIENT_ADDR_HEADER: ${NAZR_CLIENT_ADDR_HEADER:-} # empty counts as absent, so a preset or the default applies
+    ports: !override
+      - "8080:8080"
+      - "127.0.0.1:9090:9090"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke test for the compose stack. Assumes the stack is already up
 # (docker compose -f deploy/compose/docker-compose.yml up -d --build).
+# The third pass restarts the API from compose.proxied.yml (proxied mode on plain HTTP, port 8080).
 # The stack is torn down on exit (down -v); KEEP=1 leaves it running.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -26,9 +27,9 @@ fail() { echo "FAIL: $*" >&2; echo "RESULT: FAIL (${PASSED} checks passed before
 ok() { PASSED=$((PASSED + 1)); echo "ok   - $*"; }
 
 wait_ready() {
-  local i code
+  local url="${1:-https://localhost}" i code
   for i in $(seq 1 90); do
-    code=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/readyz || true)
+    code=$(curl -sk -o /dev/null -w '%{http_code}' "$url/readyz" || true)
     [ "$code" = 200 ] && return 0
     sleep 1
   done
@@ -129,5 +130,55 @@ keys=$("${COMPOSE[@]}" exec -T redis redis-cli dbsize | tr -dc '0-9')
 ok "[redis] redis dbsize=$keys"
 [ -n "$("${COMPOSE[@]}" exec -T redis redis-cli --scan --pattern 'nazr:*' | head -n1)" ] || fail "[redis] no nazr:* keys in redis"
 ok "[redis] nazr:* keys present"
+
+check_proxied() {
+  # The JA4 test vector has a line to itself: gitleaks reports it when it directly follows $NAZR_PROXY_SECRET.
+  local ja4=t13d1516h2_8daaf6152771_02713d6af862
+  local url=http://localhost:8080 secret=$NAZR_PROXY_SECRET
+  local created key trusted untrusted m
+  wait_ready "$url" || fail "[proxied] /readyz did not return 200 within 90s"
+  ok "[proxied] /readyz 200"
+
+  created=$("${PROXIED[@]}" exec -T api /nazr keys create --label smoke-proxied)
+  key=$(echo "$created" | sed -n 1p | tr -d '\r\n')
+  [ -n "$key" ] || fail "[proxied] could not create API key"
+  ok "[proxied] key created"
+
+  # Every post carries the edge headers; only the first carries the secret.
+  ppost() {
+    curl -s -X POST "$url/thumbmark" -H "x-api-key: $key" -H 'content-type: application/json' \
+      -H "x-ja4: $ja4" -H 'x-client-addr: 198.51.100.10:46532' "$@" --data-binary "@$BODY"
+  }
+  trusted=$(ppost -H "x-origin-verify: $secret")
+  echo "$trusted" | jq -e '.thumbmark | test("^[0-9a-f]{32}$")' >/dev/null || fail "[proxied] thumbmark format: $trusted"
+  ok "[proxied] with the secret: thumbmark is 32 hex"
+  echo "$trusted" | jq -e '.info.ip_address.ip_address == "198.51.100.10"' >/dev/null || fail "[proxied] client address not taken from the edge header: $trusted"
+  ok "[proxied] with the secret: client address is the supplied one"
+  echo "$trusted" | jq -e --arg ja4 "$ja4" '.components.tls.ja4 == $ja4' >/dev/null || fail "[proxied] tls.ja4 not taken from the edge header: $trusted"
+  ok "[proxied] with the secret: components.tls.ja4 is the supplied one"
+
+  untrusted=$(ppost)
+  echo "$untrusted" | jq -e '(.thumbmark | test("^[0-9a-f]{32}$")) and .info.ip_address.ip_address != "198.51.100.10" and (.components | has("tls") | not)' >/dev/null ||
+    fail "[proxied] request without the secret was rejected or its edge headers were honoured: $untrusted"
+  ok "[proxied] without the secret: served, edge headers ignored"
+
+  m=$(curl -sf http://127.0.0.1:9090/metrics)
+  echo "$m" | grep -q 'nazr_edge_requests_total{trusted="true"}' || fail "[proxied] /metrics lacks nazr_edge_requests_total trusted=true"
+  echo "$m" | grep -q 'nazr_edge_requests_total{trusted="false"}' || fail "[proxied] /metrics lacks nazr_edge_requests_total trusted=false"
+  ok "[proxied] /metrics counts trusted and untrusted requests"
+
+  if "${PROXIED[@]}" logs api 2>&1 | grep -q 'permission denied'; then
+    fail "[proxied] 'permission denied' found in API logs"
+  fi
+  ok "[proxied] no 'permission denied' in API logs"
+}
+
+echo "--- proxied pass ---"
+PROXIED=(docker compose -f docker-compose.yml -f compose.proxied.yml)
+# Exported, so that up, exec and logs all interpolate the override (it refuses to run without
+# NAZR_PROXY_SECRET), and set here, so that the caller's environment cannot change what the pass sends.
+export NAZR_PROXY_SECRET_HEADER=x-origin-verify NAZR_PROXY_SECRET=smoke-smoke-smoke-smoke NAZR_CLIENT_ADDR_HEADER=x-client-addr
+"${PROXIED[@]}" up -d >/dev/null 2>&1 || fail "[proxied] could not start the API from compose.proxied.yml"
+check_proxied
 
 echo "RESULT: PASS ($PASSED checks)"
