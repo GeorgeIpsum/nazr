@@ -4,7 +4,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", "types/**", "bin/**"]
+      "outputs": ["dist/**", "lib/**", "types/**", "bin/**"]
     },
     "test": { "dependsOn": ["build"] },
     "lint": {},

@@ -1,16 +1,21 @@
 // Builds the widget for embedding in the Go server: loader.js (stable name,
 // served at /widget/v1/loader.js), frame.<hash>.js and worker.<hash>.js
 // (content-addressed so they can be cached forever), frame.html (a Go
-// html/template with {{.Bundle}}, {{.Worker}}, {{.Challenge}}, {{.PowBits}} and
-// {{.Origin}}) and manifest.json naming the frame and worker bundles.
+// html/template with {{.Bundle}}, {{.Worker}}, {{.Challenge}}, {{.PowBits}},
+// {{.Origin}} and {{.Ticket}}) and manifest.json naming the frame and worker
+// bundles. All of that goes to dist/, which the Go build copies whole; the
+// getDeviceProof ES module and its declarations go to lib/ instead.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const dist = join(root, "dist");
+const lib = join(root, "lib");
 
 async function bundle(entry) {
   const result = await build({
@@ -49,3 +54,19 @@ await Promise.all([
 console.log(
   `built dist/loader.js, dist/${frameName}, dist/${workerName}, dist/frame.html, dist/manifest.json`,
 );
+
+await rm(lib, { recursive: true, force: true });
+await build({
+  entryPoints: [join(root, "src/module/index.ts")],
+  format: "esm",
+  bundle: true,
+  target: "es2020",
+  outfile: join(lib, "index.js"),
+});
+const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+execFileSync(process.execPath, [tsc, "-p", "tsconfig.module.json"], {
+  cwd: root,
+  stdio: "inherit",
+});
+
+console.log("built lib/index.js, lib/index.d.ts");
