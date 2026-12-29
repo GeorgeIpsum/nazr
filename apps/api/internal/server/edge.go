@@ -6,6 +6,8 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"net/netip"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"nazr/api/internal/config"
@@ -28,21 +30,38 @@ type edgeConfig struct {
 	secrets      [][sha256.Size]byte // digests of the accepted values
 
 	clientIPHeader string
-	ja4Header      string   // "" when disabled
-	strip          stripSet // names that never reach the header order
+
+	// The edge input headers; "" disables one.
+	ja4Header        string
+	ja3Header        string
+	clientAddrHeader string
+	edgeTLSHeader    string
+
+	// legacy is true when every setting that came with the edge check has its
+	// default. Such a deployment keeps the JA4 read it always had: the first
+	// field line, where any other setup drops a repeated header.
+	legacy bool
+
+	strip stripSet // names that never reach the header order
 }
 
 func newEdgeConfig(cfg config.Config) *edgeConfig {
 	prefixes := parsePrefixes(cfg.TrustedProxies)
 	ec := &edgeConfig{
-		proxied:        cfg.TLSMode == "proxied",
-		checkPeer:      len(cfg.TrustedProxies) > 0,
-		peers:          prefixes,
-		walk:           prefixes,
-		secretHeader:   cfg.ProxySecretHeader,
-		clientIPHeader: cfg.ClientIPHeader,
-		ja4Header:      cfg.JA4Header,
-		strip:          newStripSet([]string{cfg.ProxySecretHeader}),
+		proxied:          cfg.TLSMode == "proxied",
+		checkPeer:        len(cfg.TrustedProxies) > 0,
+		peers:            prefixes,
+		walk:             prefixes,
+		secretHeader:     cfg.ProxySecretHeader,
+		clientIPHeader:   cfg.ClientIPHeader,
+		ja4Header:        cfg.JA4Header,
+		ja3Header:        cfg.JA3Header,
+		clientAddrHeader: cfg.ClientAddrHeader,
+		edgeTLSHeader:    cfg.EdgeTLSHeader,
+		legacy: cfg.ProxySecretHeader == "" && len(cfg.ProxySecret) == 0 && cfg.JA3Header == "" &&
+			cfg.HeaderOrderHeader == "" && cfg.HeaderCountHeader == "" && cfg.ClientAddrHeader == "" &&
+			cfg.EdgeTLSHeader == "" && len(cfg.ProxyStripHeaders) == 0 && cfg.ProxyHashTLS && cfg.ProxyPreset == "",
+		strip: newStripSet([]string{cfg.ProxySecretHeader}),
 	}
 	for _, v := range cfg.ProxySecret {
 		ec.secrets = append(ec.secrets, sha256.Sum256([]byte(v)))
@@ -57,8 +76,17 @@ type edgeResult struct {
 	checked bool           // proxied, and a peer list or a secret is configured
 	trusted bool           // the configured checks passed; false when !checked
 	peer    netip.AddrPort // the socket peer, unmapped, no zone; zero when unknown
-	ja4     string         // the edge JA4 in effect; "" when absent, disabled or not usable
 	order   httpfp.Order   // the effective header order
+
+	// The validated edge inputs. Each is zero when its header is absent,
+	// disabled, invalid or not usable.
+	ja4     string         // lowercase
+	ja3     string         // lowercase
+	edgeTLS string         // as the edge sent it
+	client  netip.AddrPort // from the client-address header, unmapped
+
+	addrInvalid bool     // the client-address header was present and failed validation
+	errs        []string // parse-error kinds of the inputs that failed, each at most once
 }
 
 // usable reports whether edge inputs may be read.
@@ -103,11 +131,112 @@ func (ec *edgeConfig) evaluate(r *http.Request, h *conn.Holder, sniffed []string
 	if ec.secretHeader != "" {
 		r.Header.Del(ec.secretHeader)
 	}
-	if er.usable() && ec.ja4Header != "" {
-		er.ja4 = strings.TrimSpace(r.Header.Get(ec.ja4Header))
+	if er.usable() {
+		ec.readInputs(r, er)
 	}
 	er.order = ec.order(r, sniffed)
 	return er
+}
+
+// readInputs reads and validates the edge inputs into er.
+func (ec *edgeConfig) readInputs(r *http.Request, er *edgeResult) {
+	ja4 := headerLines(r, ec.ja4Header)
+	if ec.legacy && len(ja4) > 1 {
+		ja4 = ja4[:1]
+	}
+	er.ja4, _ = edgeInput(er, "edge_ja4", ja4, validJA4)
+	er.ja3, _ = edgeInput(er, "edge_ja3", headerLines(r, ec.ja3Header), validJA3)
+	var ok bool
+	er.client, ok = edgeInput(er, "edge_addr", headerLines(r, ec.clientAddrHeader), parseClientAddr)
+	er.addrInvalid = !ok
+	er.edgeTLS, _ = edgeInput(er, "edge_tls", headerLines(r, ec.edgeTLSHeader), validEdgeTLS)
+}
+
+// headerLines returns the field lines of the named header, nil when name is "".
+func headerLines(r *http.Request, name string) []string {
+	if name == "" {
+		return nil
+	}
+	return r.Header.Values(name)
+}
+
+// edgeInput returns the value of an edge input from its field lines. No line,
+// or a single blank one, is an absent input: the zero value and true. Anything
+// that fails valid gives the zero value and false, and adds kind to er.errs.
+// So does a repeated header: the first line is the one a viewer can supply, so
+// no line of it is used.
+func edgeInput[T any](er *edgeResult, kind string, lines []string, valid func(string) (T, bool)) (T, bool) {
+	var zero T
+	if len(lines) == 0 || (len(lines) == 1 && strings.TrimSpace(lines[0]) == "") {
+		return zero, true
+	}
+	if len(lines) == 1 {
+		if v, ok := valid(lines[0]); ok {
+			return v, true
+		}
+	}
+	er.errs = append(er.errs, kind)
+	return zero, false
+}
+
+var ja4Form = regexp.MustCompile(`^[tqd][0-9a-z]{2}[di][0-9]{4}[0-9a-z]{2}_[0-9a-f]{12}_[0-9a-f]{12}$`)
+
+// validJA4 returns v trimmed and lowercased, and whether that is a JA4.
+func validJA4(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if !ja4Form.MatchString(v) {
+		return "", false
+	}
+	return v, true
+}
+
+// validJA3 returns v trimmed and lowercased, and whether that is a JA3 hash:
+// 32 hex characters.
+func validJA3(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if len(v) != 32 || strings.Trim(v, "0123456789abcdef") != "" {
+		return "", false
+	}
+	return v, true
+}
+
+// parseClientAddr parses "ip:port", "[ipv6]:port" or an unbracketed IPv6
+// address followed by ":port". The port is required, from 1 to 65535. The
+// address is unmapped; one with a zone is refused.
+func parseClientAddr(v string) (netip.AddrPort, bool) {
+	v = strings.TrimSpace(v)
+	i := strings.LastIndexByte(v, ':')
+	if i < 0 {
+		return netip.AddrPort{}, false
+	}
+	host, digits := v[:i], v[i+1:]
+	// ParseUint takes ASCII digits only in base 10: no sign, no underscore.
+	port, err := strconv.ParseUint(digits, 10, 16)
+	if err != nil || port == 0 || len(digits) > 5 {
+		return netip.AddrPort{}, false
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(addr.Unmap(), uint16(port)), true
+}
+
+// validEdgeTLS returns v unchanged, and whether it is 1 to 128 bytes of
+// printable ASCII.
+func validEdgeTLS(v string) (string, bool) {
+	if len(v) < 1 || len(v) > 128 {
+		return "", false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] > 0x7e {
+			return "", false
+		}
+	}
+	return v, true
 }
 
 // socketPeer is the TCP peer of the request's connection, unmapped and without
@@ -216,4 +345,13 @@ func (s *server) edgeFor(r *http.Request) *edgeResult {
 		return er
 	}
 	return s.edgeCfg.evaluate(r, holderFromContext(r.Context()), requestOrder(r))
+}
+
+// countEdge counts the edge inputs of a request that failed validation. It
+// logs nothing: a caller can force these at will, and an edge header value
+// must not reach a log.
+func (s *server) countEdge(er *edgeResult) {
+	for _, kind := range er.errs {
+		parseErrorsTotal.WithLabelValues(kind).Inc()
+	}
 }

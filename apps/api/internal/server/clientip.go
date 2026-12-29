@@ -15,12 +15,13 @@ import (
 // enabled, via the holder) or r.RemoteAddr. In proxied mode, for a request
 // that fails a configured edge check, it is the socket peer: neither the
 // client-IP header nor a PROXY protocol address is consulted. For any other
-// request in proxied mode the values of cfg.ClientIPHeader are walked right to
-// left, skipping addresses inside cfg.TrustedProxies; the first untrusted
-// address wins. When every entry is trusted the leftmost is used; an
-// unparseable entry stops the walk and the connection address is used. The
-// result is unmapped (IPv4-in-IPv6 becomes IPv4) and may be the zero Addr when
-// nothing parses. In proxied mode the call removes the secret header from
+// request in proxied mode a valid cfg.ClientAddrHeader wins, and an invalid one
+// gives the connection address. Without one the values of cfg.ClientIPHeader
+// are walked right to left, skipping addresses inside cfg.TrustedProxies; the
+// first untrusted address wins. When every entry is trusted the leftmost is
+// used; an unparseable entry stops the walk and the connection address is used.
+// The result is unmapped (IPv4-in-IPv6 becomes IPv4) and may be the zero Addr
+// when nothing parses. In proxied mode the call removes the secret header from
 // r.Header when one is configured.
 func ClientIP(r *http.Request, holder *conn.Holder, cfg config.Config) netip.Addr {
 	ec := newEdgeConfig(cfg)
@@ -49,7 +50,13 @@ func (ec *edgeConfig) client(r *http.Request, h *conn.Holder, er *edgeResult) (n
 	if !er.proxied {
 		return peer, port
 	}
+	if er.client.IsValid() {
+		return er.client.Addr(), int(er.client.Port())
+	}
 	// The socket's port belongs to the proxy, so none is reported from here on.
+	if er.addrInvalid {
+		return peer, 0
+	}
 	return ec.walkClientIP(r, peer), 0
 }
 

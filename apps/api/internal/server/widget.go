@@ -385,6 +385,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	er := s.edgeFor(r)
 	addr, port, view := s.clientIP(r, er)
 	s.countParseErrors(ctx, view)
+	s.countEdge(er)
 	var lookup ipintel.Lookup
 	if s.Intel != nil && addr.IsValid() {
 		lookup = s.Intel.Lookup(addr)

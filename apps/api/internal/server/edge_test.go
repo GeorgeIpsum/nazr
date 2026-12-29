@@ -80,6 +80,8 @@ func TestEdgeTrust(t *testing.T) {
 		}
 	}
 	claimed := &conn.Holder{RemoteAddr: netip.MustParseAddrPort("10.0.0.5:443"), PeerAddr: netip.MustParseAddrPort("203.0.113.42:5555")}
+	// The holder keeps the socket's address as accepted: mapped and zoned forms reach socketPeer unchanged.
+	peerOf := func(addr string) *conn.Holder { return &conn.Holder{PeerAddr: netip.MustParseAddrPort(addr)} }
 	yes, no := true, false
 	type cfgs = []func(*config.Config)
 	cases := []struct {
@@ -102,6 +104,8 @@ func TestEdgeTrust(t *testing.T) {
 		{"trusted: second of two secrets", cfgs{two}, send(edgeSecretB), nil, &yes, "192.0.2.9", 0},
 		{"trusted: secret only", cfgs{withSecrets(edgeSecretA)}, send(edgeSecretA), nil, &yes, "192.0.2.9", 0},
 		{"trusted: peer only", cfgs{withPeers}, from("10.0.0.1:443", nil), nil, &yes, "192.0.2.9", 0},
+		{"trusted: IPv4-mapped peer in an IPv4 list", cfgs{withPeers}, nil, peerOf("[::ffff:10.0.0.1]:4"), &yes, "192.0.2.9", 0},
+		{"trusted: zoned peer in a list without zones", cfgs{func(c *config.Config) { c.TrustedProxies = []string{"fe80::1"} }}, nil, peerOf("[fe80::1%en0]:4"), &yes, "192.0.2.9", 0},
 		{"trusted: peer and secret", cfgs{two, withPeers}, from("10.0.0.1:443", send(edgeSecretB)), nil, &yes, "192.0.2.9", 0},
 		{"legacy: no check configured", nil, nil, nil, nil, "192.0.2.9", 0},
 	}

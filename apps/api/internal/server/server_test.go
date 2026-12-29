@@ -787,6 +787,9 @@ func TestServerComponentsStringifiable(t *testing.T) {
 	r.Header.Set("x-ja4", "t13d_x")
 	sc, _ = serverComponents(r, conn.HolderView{}, newEdgeConfig(cfg).evaluate(r, nil, nil), cfg, netip.Addr{}, ipintel.Lookup{})
 	_ = fingerprint.StableStringify(sc)
+	if _, ok := sc["tls"]; ok {
+		t.Fatalf("a malformed JA4 header made a tls component: %v", sc["tls"])
+	}
 	ph := sc["header"].(map[string]any)
 	if _, ok := ph["ja4h"]; ok {
 		t.Fatalf("proxied header carries ja4h: %v", ph)

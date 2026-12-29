@@ -26,7 +26,7 @@ var (
 		Buckets: prometheus.DefBuckets,
 	}, []string{"route"})
 	parseErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "nazr_fingerprint_parse_errors_total", Help: "Fingerprint capture failures by kind (tls, h2).",
+		Name: "nazr_fingerprint_parse_errors_total", Help: "Fingerprint capture failures by kind (tls, h2, edge_ja4, edge_ja3, edge_order, edge_addr, edge_tls).",
 	}, []string{"kind"})
 	classificationTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nazr_classification_total", Help: "Classifications emitted by /thumbmark.",

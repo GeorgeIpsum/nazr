@@ -23,7 +23,6 @@ import (
 	"nazr/api/internal/httpfp"
 	"nazr/api/internal/ipintel"
 	"nazr/api/internal/store"
-	"nazr/api/internal/tlsfp"
 	"nazr/api/internal/visitor"
 )
 
@@ -195,22 +194,25 @@ func marshalJSON(v any) (json.RawMessage, error) {
 
 // serverComponents builds the server-observed components (unfiltered) and
 // returns the JA4 in effect ("" when none). er supplies the edge's JA4 and the
-// effective header order. Every value is a type fingerprint.StableStringify
-// accepts.
+// effective header order. Whatever is in the map is hashed, returned and
+// stored, so a key is in all three or in none: with NAZR_PROXY_HASH_TLS=false
+// an edge JA4 is only the second result. Every value is a type
+// fingerprint.StableStringify accepts.
 func serverComponents(r *http.Request, view conn.HolderView, er *edgeResult, cfg config.Config, addr netip.Addr, lookup ipintel.Lookup) (map[string]any, string) {
 	sc := map[string]any{}
 	ja4 := ""
-	tr := view.TLS
-	if tr == nil && er.ja4 != "" {
-		tr = &tlsfp.Result{JA4: er.ja4} // synthetic: only the proxy's JA4 is known
-	}
-	if tr != nil {
+	if tr := view.TLS; tr != nil {
 		if tr.Hello != nil {
 			sc["tls"] = tr.Component()
 		} else {
 			sc["tls"] = map[string]any{"ja4": tr.JA4}
 		}
 		ja4 = tr.JA4
+	} else if er.ja4 != "" {
+		if cfg.ProxyHashTLS {
+			sc["tls"] = map[string]any{"ja4": er.ja4}
+		}
+		ja4 = er.ja4
 	}
 	if view.H2 != nil {
 		sc["h2"] = view.H2.Component()
@@ -293,6 +295,7 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 	er := s.edgeFor(r)
 	addr, port, view := s.clientIP(r, er)
 	s.countParseErrors(ctx, view)
+	s.countEdge(er)
 	var lookup ipintel.Lookup
 	if s.Intel != nil && addr.IsValid() {
 		lookup = s.Intel.Lookup(addr)
@@ -385,12 +388,14 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 		ID:          rid, APIKeyID: key.ID, VisitorID: vis.ID, Thumbmark: thumbmark, ClientHash: body.clientHash,
 		IPHash: ipHash, JA4: ja4, H2FP: h2fpStr, UserAgent: in.UserAgent, Path: body.path,
 		Metadata: body.metadataRaw, CreatedAt: s.Now().UTC(),
-		EdgeTrusted: er.trustedPtr(), ClientPort: port,
+		EdgeTrusted: er.trustedPtr(), ClientPort: port, EdgeTLS: er.edgeTLS,
 	}
 	// JA3 is event-only (not a component): it hashes the extension wire
 	// order, which Chromium permutes per connection.
 	if view.TLS != nil {
 		ev.JA3Hash = view.TLS.JA3Hash
+	} else {
+		ev.JA3Hash = er.ja3
 	}
 	ev.IP = s.storedIP(addr)
 	ev.Classification, _ = marshalJSON(resp.Info.Classification)
