@@ -74,7 +74,7 @@ func TestThumbmarkHappyPath(t *testing.T) {
 	server := map[string]any{
 		"tls":    holder.TLS.Component(),
 		"h2":     holder.H2.Component(),
-		"header": httpfp.Component(r, order),
+		"header": httpfp.Component(r, httpfp.Order{Names: order}),
 		"ip":     ipintel.Component(addr, e.intel.lookup),
 	}
 	client := body["components"].(map[string]any)
@@ -193,7 +193,7 @@ func TestThumbmarkStabilizeExcludesServerKeys(t *testing.T) {
 	server := map[string]any{
 		"tls":    holder.TLS.Component(),
 		"h2":     holder.H2.Component(),
-		"header": httpfp.Component(r, testHeaderOrder),
+		"header": httpfp.Component(r, httpfp.Order{Names: testHeaderOrder}),
 		"ip":     ipintel.Component(netip.MustParseAddr("203.0.113.42"), e.intel.lookup),
 	}
 	without := map[string]any{}

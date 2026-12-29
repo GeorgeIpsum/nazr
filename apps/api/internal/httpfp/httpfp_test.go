@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ func TestComponentKeys(t *testing.T) {
 	r, order := chromeReq()
 	r.Header.Set("Accept-Encoding", "gzip")
 	r.Header.Set("Sec-CH-UA", `"Chromium";v="1"`)
-	got := slices.Sorted(maps.Keys(Component(r, order)))
+	got := slices.Sorted(maps.Keys(Component(r, Order{Names: order})))
 	want := []string{"accept", "acceptEncoding", "acceptLanguage", "clientHints", "order", "userAgent"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("header keys %v, want %v", got, want)
@@ -33,7 +34,7 @@ func TestComponentKeys(t *testing.T) {
 
 func TestAcceptLanguageQ(t *testing.T) {
 	r, order := chromeReq()
-	c := Component(r, order)
+	c := Component(r, Order{Names: order})
 	al := c["acceptLanguage"].(map[string]any)
 	if al["raw"] != "en-US,en;q=0.9" {
 		t.Fatalf("%v", al)
@@ -58,7 +59,7 @@ func TestAcceptLanguageQ(t *testing.T) {
 
 func TestClientHintsOmittedWhenAbsent(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
-	c := Component(r, nil)
+	c := Component(r, Order{})
 	for _, k := range []string{"clientHints", "userAgent", "accept", "acceptEncoding", "acceptLanguage"} {
 		if _, ok := c[k]; ok {
 			t.Fatalf("%s present", k)
@@ -69,7 +70,7 @@ func TestClientHintsOmittedWhenAbsent(t *testing.T) {
 	}
 	r.Header.Set("Sec-CH-UA", `"Chromium";v="1"`)
 	r.Header.Set("Sec-CH-UA-Mobile", "?0")
-	ch := Component(r, nil)["clientHints"].(map[string]any)
+	ch := Component(r, Order{})["clientHints"].(map[string]any)
 	if !reflect.DeepEqual(ch, map[string]any{"ua": `"Chromium";v="1"`, "mobile": "?0"}) {
 		t.Fatalf("%#v", ch)
 	}
@@ -77,18 +78,51 @@ func TestClientHintsOmittedWhenAbsent(t *testing.T) {
 
 func TestEffectiveOrder(t *testing.T) {
 	r, _ := chromeReq()
-	got := EffectiveOrder(r, []string{":method", "Host", "", "accept-language", ":path", "User-Agent"})
+	got := EffectiveOrder(r, Order{Names: []string{":method", "Host", "", "accept-language", ":path", "User-Agent"}})
 	if !reflect.DeepEqual(got, []string{"Host", "accept-language", "User-Agent"}) {
 		t.Fatalf("captured order %v", got)
 	}
 	sorted := []string{"Accept", "Accept-Language", "Cookie", "Host", "Referer", "User-Agent"}
 	for _, in := range [][]string{nil, {}} {
-		a, b := EffectiveOrder(r, in), EffectiveOrder(r, in)
+		a, b := EffectiveOrder(r, Order{Names: in}), EffectiveOrder(r, Order{Names: in})
 		if !reflect.DeepEqual(a, sorted) || !reflect.DeepEqual(b, sorted) {
 			t.Fatalf("fallback for %#v: %v then %v", in, a, b)
 		}
 	}
-	if got := EffectiveOrder(r, []string{":method", ":path"}); got == nil || len(got) != 0 {
+	if got := EffectiveOrder(r, Order{Names: []string{":method", ":path"}}); got == nil || len(got) != 0 {
 		t.Fatalf("pseudo-only order %#v, want empty and no fallback", got)
+	}
+}
+
+func TestEffectiveOrderExact(t *testing.T) {
+	r, _ := chromeReq()
+	// Exact and empty: an empty order, not the sorted fallback.
+	for _, names := range [][]string{nil, {}} {
+		if got := EffectiveOrder(r, Order{Names: names, Exact: true}); got == nil || len(got) != 0 {
+			t.Fatalf("exact empty order %#v, want empty and no fallback", got)
+		}
+	}
+	if o := Component(r, Order{Exact: true})["order"].([]string); o == nil || len(o) != 0 {
+		t.Fatalf("component order %#v, want an empty list", o)
+	}
+	// Exact and non-empty: used as given, pseudo and empty names still dropped.
+	got := EffectiveOrder(r, Order{Names: []string{":method", "Via", "", "accept"}, Exact: true})
+	if !reflect.DeepEqual(got, []string{"Via", "accept"}) {
+		t.Fatalf("exact order %v", got)
+	}
+}
+
+func TestSortedNames(t *testing.T) {
+	r, _ := chromeReq()
+	all := []string{"Accept", "Accept-Language", "Cookie", "Host", "Referer", "User-Agent"}
+	if got := SortedNames(r, nil); !reflect.DeepEqual(got, all) {
+		t.Fatalf("all names %v", got)
+	}
+	if got := EffectiveOrder(r, Order{}); !reflect.DeepEqual(got, SortedNames(r, nil)) {
+		t.Fatalf("fallback %v differs from SortedNames", got)
+	}
+	skip := func(n string) bool { return strings.EqualFold(n, "cookie") || strings.EqualFold(n, "referer") }
+	if got := SortedNames(r, skip); !reflect.DeepEqual(got, []string{"Accept", "Accept-Language", "Host", "User-Agent"}) {
+		t.Fatalf("skipped names %v", got)
 	}
 }

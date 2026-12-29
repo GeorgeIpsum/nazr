@@ -217,7 +217,7 @@ func serverComponents(r *http.Request, view conn.HolderView, order []string, cfg
 	if view.H2 != nil {
 		sc["h2"] = view.H2.Component()
 	}
-	sc["header"] = httpfp.Component(r, order)
+	sc["header"] = httpfp.Component(r, httpfp.Order{Names: order})
 	if addr.IsValid() {
 		sc["ip"] = ipintel.Component(addr, lookup)
 	}
