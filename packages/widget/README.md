@@ -37,7 +37,7 @@ framework injects the loader outside the form (for example `next/script`, which 
 - `loader.js`: the loader, served at `/widget/v1/loader.js`.
 - `frame.<hash>.js`: the frame bundle; `<hash>` is the first 8 hex digits of its SHA-256.
 - `worker.<hash>.js`: the proof-of-work Web Worker, hashed the same way.
-- `frame.html`: the frame page, a Go `html/template` with `{{.Bundle}}`, `{{.Worker}}`, `{{.Challenge}}`, `{{.PowBits}}` and `{{.Origin}}` placeholders. They become `data-worker`, `data-challenge`, `data-pow-bits` and `data-origin` on the bundle's script tag.
+- `frame.html`: the frame page, a Go `html/template` with `{{.Bundle}}`, `{{.Worker}}`, `{{.Challenge}}`, `{{.PowBits}}`, `{{.Origin}}` and `{{.Ticket}}` placeholders. They become `data-worker`, `data-challenge`, `data-pow-bits`, `data-origin` and `data-ticket` on the bundle's script tag. `Ticket` is a boolean: `data-ticket` is `1` when the frame may store the continuity ticket and empty otherwise.
 - `manifest.json`: `{"frame":"frame.<hash>.js","worker":"worker.<hash>.js"}`.
 
 The API server (`apps/api`) embeds these files. It reads `manifest.json` to learn the bundle
@@ -53,8 +53,8 @@ Frame to parent (`postMessage`, targeted at `data-origin`, or `*` when absent):
 
 - `{ type: "nazr:challenge", id }`: sent first, once the challenge id is decoded.
 - `{ type: "nazr:interactive" }`: the frame is showing its click-to-verify box (see below). It comes before the terminal messages.
-- `{ type: "nazr:token", token }`: the server verdict was `pass` (or `interactive`, from the interactive step).
-- `{ type: "nazr:error", reason }`: `inconclusive`, `pow_failed` or `invalid` relay the server verdict; `interactive_failed` only comes from the interactive step. `invalid` is also sent without a request when the challenge cannot be decoded. `network` covers a non-OK response, a failed fetch, an unparsable body, an unknown verdict, and a failed worker (no proof-of-work, so `network` is the closest reason in the contract).
+- `{ type: "nazr:token", token, fingerprint?, visitorId? }`: the server verdict was `pass` (or `interactive`, from the interactive step). `fingerprint` (32 lowercase hex digits) and `visitorId` (a 26-character ULID) come from the server's answer; one that is missing or malformed there is left out.
+- `{ type: "nazr:error", reason, fingerprint? }`: `fingerprint` is present when the server answered the report with one, never with `invalid`; without a token it is unsigned. `inconclusive`, `pow_failed` or `invalid` relay the server verdict; `interactive_failed` only comes from the interactive step. `invalid` is also sent without a request when the challenge cannot be decoded. `network` covers a non-OK response, a failed fetch, an unparsable body, an unknown verdict, and a failed worker (no proof-of-work, so `network` is the closest reason in the contract).
 
 Interactive step: when the report answers `inconclusive` with an `interactive` offer and the
 frame URL carries `i=1` (the loader sets it when it has a visible container), the frame posts
@@ -63,6 +63,11 @@ offer's harder proof-of-work while recording a trace summary of how the button w
 then POSTs `{ challenge, pow, trace }` to `/widget/interact`. It relays `interactive` as
 `nazr:token` and `interactive_failed` or `invalid` as `nazr:error` with that reason; anything
 else is `network`. Without `i=1` the offer is ignored and the frame sends `inconclusive`.
+
+Continuity ticket: when `data-ticket` is `1`, the frame keeps the `ticket` from the server's answer
+in its own `localStorage` under `nazr:vt:<api key>` and sends it back as `ticket` in later report
+and interact bodies. It is never posted to the parent. Where the browser denies storage, the frame
+works without it.
 
 The frame stays silent when the `k` query parameter or `data-challenge` is missing.
 

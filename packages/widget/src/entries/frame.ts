@@ -4,6 +4,15 @@ import { reportFromFrame } from "../frame";
 const script = document.currentScript as HTMLScriptElement | null;
 const dataOrigin = script?.dataset.origin;
 
+/** Reading the property itself throws where the browser blocks third-party storage. */
+function storage(): Storage | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
 void reportFromFrame({
   script,
   location,
@@ -12,6 +21,7 @@ void reportFromFrame({
   post: (m) => window.parent.postMessage(m, dataOrigin || "*"),
   doc: document,
   now: () => performance.now(),
+  storage: storage(),
   solve: (id, bits, signal) =>
     new Promise<string>((resolve, reject) => {
       if (signal?.aborted) {

@@ -3,11 +3,12 @@ import { renderInteractive } from "./interactive";
 
 export type FrameMessage =
   | { type: "nazr:challenge"; id: string }
-  | { type: "nazr:token"; token: string }
+  | { type: "nazr:token"; token: string; fingerprint?: string; visitorId?: string }
   | { type: "nazr:interactive" }
   | {
       type: "nazr:error";
       reason: "inconclusive" | "pow_failed" | "invalid" | "interactive_failed" | "network";
+      fingerprint?: string;
     };
 
 export interface FrameDeps {
@@ -20,6 +21,8 @@ export interface FrameDeps {
   post: (msg: FrameMessage) => void;
   doc: Document | null;
   now: () => number;
+  /** Keeps the continuity ticket on the nazr origin; null where the browser denies storage. */
+  storage: Pick<Storage, "getItem" | "setItem"> | null;
 }
 
 interface InteractiveOffer {
@@ -32,6 +35,78 @@ interface InteractiveOffer {
 const REASONS = ["inconclusive", "pow_failed", "invalid"] as const;
 
 const INTERACT_REASONS = ["interactive_failed", "invalid"] as const;
+
+/** The parts of a report or interact answer the frame reads; nothing is trusted to be well typed. */
+interface Answer {
+  verdict?: unknown;
+  token?: unknown;
+  interactive?: unknown;
+  fingerprint?: unknown;
+  visitor_id?: unknown;
+  ticket?: unknown;
+}
+
+function asFingerprint(v: unknown): string | undefined {
+  return typeof v === "string" && /^[0-9a-f]{32}$/.test(v) ? v : undefined;
+}
+
+function asVisitorId(v: unknown): string | undefined {
+  return typeof v === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(v) ? v : undefined;
+}
+
+type ErrorReason = Extract<FrameMessage, { type: "nazr:error" }>["reason"];
+
+/** An error message; like the server's answers, invalid never carries a fingerprint. */
+function errorMessage(reason: ErrorReason, fingerprint?: string): FrameMessage {
+  return {
+    type: "nazr:error",
+    reason,
+    ...(fingerprint && reason !== "invalid" && { fingerprint }),
+  };
+}
+
+function tokenMessage(token: string, fingerprint?: string, visitorId?: string): FrameMessage {
+  return {
+    type: "nazr:token",
+    token,
+    ...(fingerprint && { fingerprint }),
+    ...(visitorId && { visitorId }),
+  };
+}
+
+interface TicketStore {
+  /** The request body's ticket field; empty when none is stored. */
+  field: () => { ticket?: string };
+  save: (ticket: unknown) => void;
+}
+
+/**
+ * The continuity ticket for apiKey, kept on the nazr origin and never posted to the parent.
+ * Storage is untouched when the server's switch (data-ticket) is off, and a browser that denies
+ * it costs only the ticket.
+ */
+function ticketStore(deps: FrameDeps, apiKey: string): TicketStore {
+  const storage = deps.script?.dataset.ticket === "1" ? deps.storage : null;
+  const key = `nazr:vt:${apiKey}`;
+  return {
+    field: () => {
+      try {
+        const ticket = storage?.getItem(key);
+        return ticket ? { ticket } : {};
+      } catch {
+        return {};
+      }
+    },
+    save: (ticket) => {
+      if (typeof ticket !== "string" || ticket === "") return;
+      try {
+        storage?.setItem(key, ticket);
+      } catch {
+        // Without a stored ticket the server finds the visitor by fingerprint.
+      }
+    },
+  };
+}
 
 function asOffer(v: unknown): InteractiveOffer | null {
   if (typeof v !== "object" || v === null) return null;
@@ -92,32 +167,37 @@ export async function reportFromFrame(deps: FrameDeps): Promise<void> {
       deps.getThumbmark({ collect_beacon: false, cache_api_call: false }),
     ]);
 
+    const tickets = ticketStore(deps, apiKey);
     const res = await deps.fetch("/widget/report", {
       method: "POST",
       headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ challenge, pow, components, clientHash: thumbmark }),
+      body: JSON.stringify({
+        challenge,
+        pow,
+        components,
+        clientHash: thumbmark,
+        ...tickets.field(),
+      }),
     });
     if (!res.ok) {
       deps.post({ type: "nazr:error", reason: "network" });
       return;
     }
-    const body = (await res.json()) as {
-      verdict?: unknown;
-      token?: unknown;
-      interactive?: unknown;
-    };
+    const body = (await res.json()) as Answer;
+    const fingerprint = asFingerprint(body.fingerprint);
+    tickets.save(body.ticket);
     if (body.verdict === "pass" && typeof body.token === "string") {
-      deps.post({ type: "nazr:token", token: body.token });
+      deps.post(tokenMessage(body.token, fingerprint, asVisitorId(body.visitor_id)));
       return;
     }
     const offer = body.verdict === "inconclusive" ? asOffer(body.interactive) : null;
     const doc = deps.doc;
     if (offer && doc && new URLSearchParams(deps.location.search).get("i") === "1") {
-      await interact(deps, doc, apiKey, id, offer);
+      await interact(deps, doc, apiKey, id, offer, tickets, fingerprint);
       return;
     }
     const reason = REASONS.find((r) => r === body.verdict) ?? "network";
-    deps.post({ type: "nazr:error", reason });
+    deps.post(errorMessage(reason, fingerprint));
   } catch {
     if (announced) deps.post({ type: "nazr:error", reason: "network" });
   }
@@ -125,7 +205,8 @@ export async function reportFromFrame(deps: FrameDeps): Promise<void> {
 
 /**
  * The interactive step (spec §3.2): shows the click-to-verify box, solves the harder
- * proof-of-work while the visitor reads it, then submits the trace once. Never rejects.
+ * proof-of-work while the visitor reads it, then submits the trace once. reported is the report
+ * answer's fingerprint, used where the interact answer has none. Never rejects.
  */
 async function interact(
   deps: FrameDeps,
@@ -133,6 +214,8 @@ async function interact(
   apiKey: string,
   id: string,
   offer: InteractiveOffer,
+  tickets: TicketStore,
+  reported: string | undefined,
 ): Promise<void> {
   deps.post({ type: "nazr:interactive" });
   const ui = renderInteractive(doc, deps.now);
@@ -163,24 +246,27 @@ async function interact(
     return;
   }
   ui.setState("working");
+  let fingerprint = reported;
   try {
     const pow = await solution;
     const res = await deps.fetch("/widget/interact", {
       method: "POST",
       headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({ challenge: offer.challenge, pow, trace }),
+      body: JSON.stringify({ challenge: offer.challenge, pow, trace, ...tickets.field() }),
     });
     if (res.ok) {
-      const body = (await res.json()) as { verdict?: unknown; token?: unknown };
+      const body = (await res.json()) as Answer;
+      fingerprint = asFingerprint(body.fingerprint) ?? reported;
+      tickets.save(body.ticket);
       if (body.verdict === "interactive" && typeof body.token === "string") {
         ui.setState("verified");
-        deps.post({ type: "nazr:token", token: body.token });
+        deps.post(tokenMessage(body.token, fingerprint, asVisitorId(body.visitor_id)));
         return;
       }
       const reason = INTERACT_REASONS.find((r) => r === body.verdict);
       if (reason) {
         ui.setState("failed");
-        deps.post({ type: "nazr:error", reason });
+        deps.post(errorMessage(reason, fingerprint));
         return;
       }
     }
@@ -188,5 +274,5 @@ async function interact(
     // Falls through to network.
   }
   ui.setState("failed");
-  deps.post({ type: "nazr:error", reason: "network" });
+  deps.post(errorMessage("network", fingerprint));
 }

@@ -25,6 +25,9 @@ interface Opts {
   challenge?: string | null;
   fetchImpl?: () => Promise<Response>;
   solveImpl?: (id: string, bits: number, signal?: AbortSignal) => Promise<string>;
+  storage?: Deps["storage"];
+  /** The data-ticket value; the attribute is absent when undefined. */
+  ticket?: string;
 }
 
 function makeDeps(o: Opts = {}) {
@@ -34,6 +37,7 @@ function makeDeps(o: Opts = {}) {
   script.dataset.powBits = "8";
   script.dataset.origin = "https://shop.example";
   script.dataset.worker = "/widget/v1/worker.x.js";
+  if (o.ticket !== undefined) script.dataset.ticket = o.ticket;
   const getThumbmark = vi.fn(async () => ({ thumbmark: "deadbeef", components: { a: 1 } }));
   const fetch = vi.fn(o.fetchImpl ?? (async () => json({ verdict: "pass", token: "t.o.k" })));
   const solve = vi.fn(o.solveImpl ?? (async () => "42"));
@@ -47,6 +51,7 @@ function makeDeps(o: Opts = {}) {
     post: (m) => messages.push(m),
     doc: document,
     now: () => performance.now(),
+    storage: o.storage ?? null,
   };
   return { deps, fetch, getThumbmark, solve, messages };
 }
@@ -137,6 +142,159 @@ describe("reportFromFrame", () => {
       expect(fetch).not.toHaveBeenCalled();
       expect(messages).toEqual([]);
     }
+  });
+});
+
+const FP = "0123456789abcdef0123456789abcdef";
+const VID = "01HXABCDEFGHJKMNPQRSTVWXYZ";
+const TICKET_KEY = "nazr:vt:nzr_x";
+
+function makeStorage(initial: Record<string, string> = {}) {
+  const items = new Map(Object.entries(initial));
+  return {
+    items,
+    getItem: vi.fn((k: string) => items.get(k) ?? null),
+    setItem: vi.fn((k: string, v: string) => {
+      items.set(k, v);
+    }),
+  };
+}
+
+function throwingStorage() {
+  const fail = () => {
+    throw new DOMException("denied", "SecurityError");
+  };
+  return { getItem: vi.fn(fail), setItem: vi.fn(fail) };
+}
+
+function sentBody(fetch: ReturnType<typeof makeDeps>["fetch"], call = 0) {
+  const [, init] = fetch.mock.calls[call] as unknown as [string, RequestInit];
+  return JSON.parse(init.body as string);
+}
+
+describe("reportFromFrame device identifiers", () => {
+  it("relays fingerprint and visitorId with the token", async () => {
+    const { deps, messages } = makeDeps({
+      fetchImpl: async () =>
+        json({ verdict: "pass", token: "t.o.k", fingerprint: FP, visitor_id: VID }),
+    });
+    await reportFromFrame(deps);
+    expect(messages[1]).toEqual({
+      type: "nazr:token",
+      token: "t.o.k",
+      fingerprint: FP,
+      visitorId: VID,
+    });
+  });
+
+  it.each([
+    ["inconclusive", "inconclusive"],
+    ["pow_failed", "pow_failed"],
+    ["pass", "network"], // a pass without a token
+  ])("relays fingerprint with an error: verdict %s", async (verdict, reason) => {
+    const { deps, messages } = makeDeps({
+      fetchImpl: async () => json({ verdict, fingerprint: FP }),
+    });
+    await reportFromFrame(deps);
+    expect(messages[1]).toEqual({ type: "nazr:error", reason, fingerprint: FP });
+  });
+
+  it.each(["XYZ", 7, FP.toUpperCase(), `${FP}0`])(
+    "drops malformed identifiers: fingerprint %s",
+    async (fingerprint) => {
+      const { deps, messages } = makeDeps({
+        fetchImpl: async () =>
+          json({ verdict: "pass", token: "t.o.k", fingerprint, visitor_id: "abc" }),
+      });
+      await reportFromFrame(deps);
+      expect(messages[1]).toStrictEqual({ type: "nazr:token", token: "t.o.k" });
+    },
+  );
+});
+
+describe("reportFromFrame continuity ticket", () => {
+  it("sends the stored ticket", async () => {
+    const { deps, fetch } = makeDeps({
+      ticket: "1",
+      storage: makeStorage({ [TICKET_KEY]: "tick" }),
+    });
+    await reportFromFrame(deps);
+    expect(sentBody(fetch).ticket).toBe("tick");
+  });
+
+  it("sends no ticket key when nothing is stored for this key", async () => {
+    const { deps, fetch } = makeDeps({
+      ticket: "1",
+      storage: makeStorage({ "nazr:vt:nzr_other": "tick" }),
+    });
+    await reportFromFrame(deps);
+    expect(sentBody(fetch)).not.toHaveProperty("ticket");
+  });
+
+  it("stores the answer's ticket and keeps it from the parent", async () => {
+    const storage = makeStorage({ [TICKET_KEY]: "old" });
+    const { deps, messages } = makeDeps({
+      ticket: "1",
+      storage,
+      fetchImpl: async () => json({ verdict: "pass", token: "t.o.k", ticket: "new" }),
+    });
+    await reportFromFrame(deps);
+    expect(storage.setItem.mock.calls).toEqual([[TICKET_KEY, "new"]]);
+    expect(messages).toStrictEqual([
+      { type: "nazr:challenge", id: ID },
+      { type: "nazr:token", token: "t.o.k" },
+    ]);
+  });
+
+  it("does not store a ticket that is not a string", async () => {
+    const storage = makeStorage();
+    const { deps } = makeDeps({
+      ticket: "1",
+      storage,
+      fetchImpl: async () => json({ verdict: "pass", token: "t.o.k", ticket: 7 }),
+    });
+    await reportFromFrame(deps);
+    expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
+  it("does not touch storage when the switch is off", async () => {
+    const storage = makeStorage({ [TICKET_KEY]: "tick" });
+    const { deps, fetch } = makeDeps({
+      ticket: "",
+      storage,
+      fetchImpl: async () => json({ verdict: "pass", token: "t.o.k", ticket: "new" }),
+    });
+    await reportFromFrame(deps);
+    expect(storage.getItem).not.toHaveBeenCalled();
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(sentBody(fetch)).not.toHaveProperty("ticket");
+  });
+
+  it.each([
+    ["throwing storage", throwingStorage],
+    ["no storage", () => null],
+  ])("survives %s", async (_name, make) => {
+    const storage = make();
+    const { deps, fetch, messages } = makeDeps({
+      ticket: "1",
+      storage,
+      fetchImpl: async () => json({ verdict: "pass", token: "t.o.k", ticket: "new" }),
+    });
+    await reportFromFrame(deps);
+    if (storage) {
+      expect(storage.getItem).toHaveBeenCalled();
+      expect(storage.setItem).toHaveBeenCalled();
+    }
+    expect(sentBody(fetch)).toEqual({
+      challenge: CHALLENGE,
+      pow: "42",
+      components: { a: 1 },
+      clientHash: "deadbeef",
+    });
+    expect(messages).toEqual([
+      { type: "nazr:challenge", id: ID },
+      { type: "nazr:token", token: "t.o.k" },
+    ]);
   });
 });
 
@@ -293,6 +451,59 @@ describe("reportFromFrame interactive step", () => {
     await done;
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(messages[2]).toEqual({ type: "nazr:error", reason: "network" });
+  });
+
+  it.each([
+    ["the interact answer's", { fingerprint: "f".repeat(32) }, "f".repeat(32)],
+    ["else the report answer's", {}, FP],
+  ])("carries the ticket and %s fingerprint", async (_name, extra, fingerprint) => {
+    const storage = makeStorage({ [TICKET_KEY]: "tick" });
+    const { deps, fetch, messages } = makeDeps({
+      search: "?k=nzr_x&i=1",
+      ticket: "1",
+      storage,
+      fetchImpl: sequence(
+        { ...OFFER, fingerprint: FP },
+        { verdict: "interactive", token: "t.o.k", visitor_id: VID, ticket: "new", ...extra },
+      ),
+    });
+    const done = reportFromFrame(deps);
+    press(await button());
+    await done;
+    expect(sentBody(fetch, 1).ticket).toBe("tick");
+    expect(storage.items.get(TICKET_KEY)).toBe("new");
+    expect(messages[2]).toStrictEqual({
+      type: "nazr:token",
+      token: "t.o.k",
+      fingerprint,
+      visitorId: VID,
+    });
+  });
+
+  it("carries the fingerprint with interactive_failed", async () => {
+    const { deps, messages } = makeDeps({
+      search: "?k=nzr_x&i=1",
+      fetchImpl: sequence({ ...OFFER, fingerprint: FP }, { verdict: "interactive_failed" }),
+    });
+    const done = reportFromFrame(deps);
+    press(await button());
+    await done;
+    expect(messages[2]).toEqual({
+      type: "nazr:error",
+      reason: "interactive_failed",
+      fingerprint: FP,
+    });
+  });
+
+  it("carries no fingerprint with an invalid interact verdict", async () => {
+    const { deps, messages } = makeDeps({
+      search: "?k=nzr_x&i=1",
+      fetchImpl: sequence({ ...OFFER, fingerprint: FP }, { verdict: "invalid" }),
+    });
+    const done = reportFromFrame(deps);
+    press(await button());
+    await done;
+    expect(messages[2]).toStrictEqual({ type: "nazr:error", reason: "invalid" });
   });
 
   it("fails with invalid once the offer's ttl_ms passes before the click", async () => {
