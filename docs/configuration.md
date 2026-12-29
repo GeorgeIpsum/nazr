@@ -10,7 +10,7 @@ Unset secrets print empty. The listing below is that output from an empty enviro
 
 Secrets (redacted in `--print-config` and in the debug log): `NAZR_DATABASE_URL`, `NAZR_REDIS_URL`, `NAZR_TLS_KEY_PEM`, `NAZR_MAXMIND_LICENSE_KEY`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT`, `NAZR_JA4DB_TOKEN`, `NAZR_PROXY_SECRET`.
 
-Related: [protocol.md](protocol.md), [signals.md](signals.md).
+Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.md](deploy-proxied.md).
 
 ## Core
 
