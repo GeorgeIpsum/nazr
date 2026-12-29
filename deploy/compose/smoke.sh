@@ -80,7 +80,7 @@ check_widget() {
 }
 
 check_api() {
-  local pass="$1" key secret created r1 r2 id1 id2
+  local pass="$1" key secret created r1 r2 id1 id2 m logs
   wait_ready || fail "[$pass] /readyz did not return 200 within 90s"
   ok "[$pass] /readyz 200"
 
@@ -110,11 +110,14 @@ check_api() {
     id2=$(echo "$r2" | jq -r '.visitorId')
     [ -n "$id1" ] && [ "$id1" != null ] && [ "$id1" = "$id2" ] || fail "[$pass] visitorId changed: $id1 vs $id2"
     ok "[$pass] second visit isNew=false, same visitorId"
-    curl -sf http://127.0.0.1:9090/metrics | grep -q nazr_requests_total || fail "[$pass] /metrics lacks nazr_requests_total"
+    m=$(curl -sf http://127.0.0.1:9090/metrics) || fail "[$pass] /metrics did not answer"
+    grep -q nazr_requests_total <<<"$m" || fail "[$pass] /metrics lacks nazr_requests_total"
     ok "[$pass] /metrics has nazr_requests_total"
     check_widget "$key" "$secret"
   fi
-  if "${COMPOSE[@]}" logs api 2>&1 | grep -q 'permission denied'; then
+  # Captured first: at the end of a pipe grep -q can stop the writer, and pipefail then hides the match.
+  logs=$("${COMPOSE[@]}" logs api 2>&1) || fail "[$pass] could not read the API logs: $logs"
+  if grep -q 'permission denied' <<<"$logs"; then
     fail "[$pass] 'permission denied' found in API logs"
   fi
   ok "[$pass] no 'permission denied' in API logs"
@@ -131,11 +134,18 @@ ok "[redis] redis dbsize=$keys"
 [ -n "$("${COMPOSE[@]}" exec -T redis redis-cli --scan --pattern 'nazr:*' | head -n1)" ] || fail "[redis] no nazr:* keys in redis"
 ok "[redis] nazr:* keys present"
 
+# edge_count LABEL prints nazr_edge_requests_total{trusted="LABEL"}, 0 when the series is absent.
+edge_count() {
+  local m
+  m=$(curl -sf http://127.0.0.1:9090/metrics) || return 1
+  awk -v s="nazr_edge_requests_total{trusted=\"$1\"}" '$1 == s { n = $2 } END { print n + 0 }' <<<"$m"
+}
+
 check_proxied() {
   # The JA4 test vector has a line to itself: gitleaks reports it when it directly follows $NAZR_PROXY_SECRET.
   local ja4=t13d1516h2_8daaf6152771_02713d6af862
   local url=http://localhost:8080 secret=$NAZR_PROXY_SECRET
-  local created key trusted untrusted m
+  local created key trusted untrusted before after logs
   wait_ready "$url" || fail "[proxied] /readyz did not return 200 within 90s"
   ok "[proxied] /readyz 200"
 
@@ -157,17 +167,21 @@ check_proxied() {
   echo "$trusted" | jq -e --arg ja4 "$ja4" '.components.tls.ja4 == $ja4' >/dev/null || fail "[proxied] tls.ja4 not taken from the edge header: $trusted"
   ok "[proxied] with the secret: components.tls.ja4 is the supplied one"
 
+  # The readiness probes count as untrusted too, so only the change over the next post says anything.
+  before=$(edge_count false) || fail "[proxied] /metrics did not answer"
   untrusted=$(ppost)
   echo "$untrusted" | jq -e '(.thumbmark | test("^[0-9a-f]{32}$")) and .info.ip_address.ip_address != "198.51.100.10" and (.components | has("tls") | not)' >/dev/null ||
     fail "[proxied] request without the secret was rejected or its edge headers were honoured: $untrusted"
   ok "[proxied] without the secret: served, edge headers ignored"
 
-  m=$(curl -sf http://127.0.0.1:9090/metrics)
-  echo "$m" | grep -q 'nazr_edge_requests_total{trusted="true"}' || fail "[proxied] /metrics lacks nazr_edge_requests_total trusted=true"
-  echo "$m" | grep -q 'nazr_edge_requests_total{trusted="false"}' || fail "[proxied] /metrics lacks nazr_edge_requests_total trusted=false"
+  after=$(edge_count false) || fail "[proxied] /metrics did not answer"
+  [ "$after" -gt "$before" ] || fail "[proxied] the post without the secret was not counted as trusted=false: $before before, $after after"
+  after=$(edge_count true) || fail "[proxied] /metrics did not answer"
+  [ "$after" -ge 1 ] || fail "[proxied] /metrics counts no nazr_edge_requests_total trusted=true"
   ok "[proxied] /metrics counts trusted and untrusted requests"
 
-  if "${PROXIED[@]}" logs api 2>&1 | grep -q 'permission denied'; then
+  logs=$("${PROXIED[@]}" logs api 2>&1) || fail "[proxied] could not read the API logs: $logs"
+  if grep -q 'permission denied' <<<"$logs"; then
     fail "[proxied] 'permission denied' found in API logs"
   fi
   ok "[proxied] no 'permission denied' in API logs"
@@ -177,8 +191,10 @@ echo "--- proxied pass ---"
 PROXIED=(docker compose -f docker-compose.yml -f compose.proxied.yml)
 # Exported, so that up, exec and logs all interpolate the override (it refuses to run without
 # NAZR_PROXY_SECRET), and set here, so that the caller's environment cannot change what the pass sends.
+# Other proxied-mode variables in deploy/compose/.env (NAZR_PROXY_PRESET, NAZR_JA4_HEADER,
+# NAZR_PROXY_HASH_TLS, NAZR_TRUSTED_PROXIES) still reach the API and can fail this pass.
 export NAZR_PROXY_SECRET_HEADER=x-origin-verify NAZR_PROXY_SECRET=smoke-smoke-smoke-smoke NAZR_CLIENT_ADDR_HEADER=x-client-addr
-"${PROXIED[@]}" up -d >/dev/null 2>&1 || fail "[proxied] could not start the API from compose.proxied.yml"
+out=$("${PROXIED[@]}" up -d 2>&1) || fail "[proxied] could not start the API from compose.proxied.yml: $out"
 check_proxied
 
 echo "RESULT: PASS ($PASSED checks)"

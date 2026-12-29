@@ -1,6 +1,8 @@
 # Override: proxied mode on plain HTTP on 8080, as behind an edge that terminates TLS.
-# It has no default secret and refuses to start until NAZR_PROXY_SECRET is set, in .env
-# or in the environment: whoever knows the secret passes as the edge. See docs/deploy-proxied.md.
+# It has no default secret and refuses to start until NAZR_PROXY_SECRET is set, in .env or
+# in the environment: whoever knows the secret passes as the edge. In .env set
+# NAZR_PROXY_SECRET_HEADER beside it (x-origin-verify is the default here): with only the
+# secret there, the base stack exits at start. See docs/deploy-proxied.md.
 #   docker compose -f docker-compose.yml -f compose.proxied.yml up -d
 services:
   api:
