@@ -292,3 +292,23 @@ func TestWidgetInteractiveConfig(t *testing.T) {
 		t.Errorf("30 bits with the step disabled should validate: %v", err)
 	}
 }
+
+func TestWidgetVisitorTicketDefault(t *testing.T) {
+	c, err := Load(lookupFrom(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.WidgetVisitorTicket {
+		t.Error("default = false, want true")
+	}
+	if got, ok := c.Redacted()["NAZR_WIDGET_VISITOR_TICKET"]; !ok || got != "true" {
+		t.Errorf("Redacted = %q (present %v), want \"true\"", got, ok)
+	}
+	c, err = Load(lookupFrom(map[string]string{"NAZR_WIDGET_VISITOR_TICKET": "false"}))
+	if err != nil || c.WidgetVisitorTicket {
+		t.Errorf("NAZR_WIDGET_VISITOR_TICKET=false: %v, %v", c.WidgetVisitorTicket, err)
+	}
+	if _, err := Load(lookupFrom(map[string]string{"NAZR_WIDGET_VISITOR_TICKET": "maybe"})); err == nil {
+		t.Error("NAZR_WIDGET_VISITOR_TICKET=maybe: want a load error")
+	}
+}

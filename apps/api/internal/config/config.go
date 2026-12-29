@@ -78,6 +78,7 @@ type Config struct {
 
 	WidgetInteractive          bool `env:"NAZR_WIDGET_INTERACTIVE" envDefault:"true"`
 	WidgetInteractiveExtraBits int  `env:"NAZR_WIDGET_INTERACTIVE_EXTRA_BITS" envDefault:"4"` // added to NAZR_POW_BITS for the interactive stage
+	WidgetVisitorTicket        bool `env:"NAZR_WIDGET_VISITOR_TICKET" envDefault:"true"`      // issue and accept the continuity ticket
 }
 
 // AddrOff is the NAZR_HTTP_ADDR / NAZR_METRICS_ADDR value (case-insensitive)

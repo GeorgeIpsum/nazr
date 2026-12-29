@@ -66,7 +66,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md).
 
 | Variable | Type | Default | Meaning |
 |---|---|---|---|
-| `NAZR_VISITOR_MATCH_WINDOW` | duration | `720h` | How far back a thumbmark can be matched to an existing visitor |
+| `NAZR_VISITOR_MATCH_WINDOW` | duration | `720h` | How far back a thumbmark can be matched to an existing visitor. It is also how long a widget frame visitor and its continuity ticket are kept: frame visitors not seen within it are pruned |
 | `NAZR_STORE_IP` | `raw`, `hash` | `raw` | Store the client IP as is, or only its salted hash (events and widget reports) |
 | `NAZR_IP_HASH_SALT` | string, secret | empty | Salt for `ip_identifier` (and stored hashes). Set it to a random value; changing it changes every identifier |
 | `NAZR_STORE_COMPONENTS` | bool | `false` | Persist the full merged components with each event and each widget report |
@@ -83,6 +83,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md).
 | `NAZR_WIDGET_PASS_MAX_DANGER` | int 0-5 | `2` | Highest classification danger level that still earns a token. Bots never pass, whatever their level. A visit above this level, but not a bot, is the one the interactive step can rescue |
 | `NAZR_WIDGET_INTERACTIVE` | bool | `true` | Offer the click-to-verify [interactive step](widget.md#interactive-step) to a visit whose report is `inconclusive` and not classified as a bot (its danger level is above `NAZR_WIDGET_PASS_MAX_DANGER`). It also needs the host's `data-container`. `false` stops both the offer and the redemption on this instance: an offer made while it was on is answered `invalid`. Tokens already issued by any instance verify everywhere |
 | `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` | int 0-32 | `4` | Proof-of-work bits added to `NAZR_POW_BITS` for the interactive challenge. While `NAZR_WIDGET_INTERACTIVE` is on, `NAZR_POW_BITS` plus this value must be at most 32, so a deployment with `NAZR_POW_BITS` above 28 must lower it or disable the step. A negative value, or a sum above 32 with the step on, stops startup. At `0` the interactive proof-of-work costs nothing beyond the passive one: the challenge has the same id, so the passive counter already satisfies it. Use at least `1` in production |
+| `NAZR_WIDGET_VISITOR_TICKET` | bool | `true` | Issue and accept the widget's continuity ticket, which lets a frame visitor id survive a change of fingerprint. When `false` the frame stores nothing and the visitor id is found by fingerprint only |
 
 Trust boundary: the signing keys' private halves and their HMAC secrets are stored in plaintext in Postgres, so anyone who can read the database can mint tokens. The server creates the first signing key on its first `serve`; see [the trust boundary](widget.md#trust-boundary-and-deployment). `NAZR_WIDGET_DIR` (in Core) also applies. How the widget works is in [widget.md](widget.md).
 
@@ -141,6 +142,7 @@ NAZR_WIDGET_INTERACTIVE_EXTRA_BITS=4
 NAZR_WIDGET_ISSUER=
 NAZR_WIDGET_PASS_MAX_DANGER=2
 NAZR_WIDGET_TOKEN_TTL=5m0s
+NAZR_WIDGET_VISITOR_TICKET=true
 ```
 
 ## Subcommands
