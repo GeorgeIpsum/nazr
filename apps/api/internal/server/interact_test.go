@@ -98,7 +98,7 @@ func TestInteractSuccess(t *testing.T) {
 	e := newEnv(t, interactConfig)
 	ch, id, bits := seedOffer(t, e)
 	out := postInteract(t, e, interactReqBody(t, ch, id, bits, cleanTrace()))
-	if out["verdict"] != "interactive" || len(out) != 2 {
+	if out["verdict"] != "interactive" || out["fingerprint"] == nil || len(out) != 3 {
 		t.Fatalf("outcome %v", out)
 	}
 	c := parseTestToken(t, out["token"])
@@ -137,7 +137,7 @@ func TestInteractFailedScore(t *testing.T) {
 	tr := cleanTrace()
 	tr.Trusted = false
 	out := postInteract(t, e, interactReqBody(t, ch, id, bits, tr))
-	if out["verdict"] != "interactive_failed" || len(out) != 1 {
+	if out["verdict"] != "interactive_failed" || out["fingerprint"] == nil || len(out) != 2 {
 		t.Fatalf("outcome %v", out)
 	}
 	rep := findReport(t, e, id)
@@ -198,7 +198,7 @@ func TestInteractInvalid(t *testing.T) {
 		"bad input":       func(_ *testing.T, _ *env, b map[string]any, _ string) { b["trace"].(map[string]any)["input"] = "tap" },
 		"float shown_ms":  func(_ *testing.T, _ *env, b map[string]any, _ string) { b["trace"].(map[string]any)["shown_ms"] = 1.5 },
 		"string trusted":  func(_ *testing.T, _ *env, b map[string]any, _ string) { b["trace"].(map[string]any)["trusted"] = "yes" },
-		"long challenge":  func(_ *testing.T, _ *env, b map[string]any, _ string) { b["challenge"] = strings.Repeat("a", 769) },
+		"long challenge":  func(_ *testing.T, _ *env, b map[string]any, _ string) { b["challenge"] = strings.Repeat("a", 1025) },
 		"empty challenge": func(_ *testing.T, _ *env, b map[string]any, _ string) { b["challenge"] = "" },
 		"long pow":        func(_ *testing.T, _ *env, b map[string]any, _ string) { b["pow"] = strings.Repeat("1", 33) },
 		"numeric pow":     func(_ *testing.T, _ *env, b map[string]any, _ string) { b["pow"] = 12 },

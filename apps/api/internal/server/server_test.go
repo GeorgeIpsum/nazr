@@ -1272,6 +1272,16 @@ func mintStagedChallenge(e *env, k widgettoken.Key, origin string, bits int, sta
 	return ch, id
 }
 
+// mintBoundChallenge mints a frame-stage challenge carrying the host's bound
+// value, as the frame route does for ?b=.
+func mintBoundChallenge(e *env, origin, bind string) (ch, id string) {
+	id = ulid.Make().String()
+	ch = widgettoken.MintChallenge(testSigningKey.Secret, widgettoken.Challenge{ID: id,
+		Expires: e.now.Add(widgetMatchWindow).Unix(), Bits: e.cfg.PowBits, Kid: testSigningKey.Kid,
+		Origin: origin, Key: keyID, Bind: bind})
+	return ch, id
+}
+
 // otherKeyID is an API key id the test env does not authenticate as.
 const otherKeyID = "22222222-2222-4222-8222-222222222222"
 
@@ -1317,12 +1327,13 @@ func TestWidgetReportPass(t *testing.T) {
 	e := newEnv(t, nil)
 	ch, id := mintTestChallenge(t, e, "https://shop.example")
 	out := postReport(t, e, widgetBody(t, e, ch, id))
-	if out["verdict"] != "pass" || len(out) != 2 {
+	if out["verdict"] != "pass" || out["fingerprint"] == nil || len(out) != 3 {
 		t.Fatalf("outcome %v", out)
 	}
 	c := parseTestToken(t, out["token"])
 	want := widgettoken.Claims{Issuer: "https://example.com", Audience: keyID, ID: id, IssuedAt: testNow.Unix(),
-		Expires: testNow.Add(5 * time.Minute).Unix(), Hostname: "https://shop.example", Verdict: "pass"}
+		Expires: testNow.Add(5 * time.Minute).Unix(), Hostname: "https://shop.example", Verdict: "pass",
+		Fingerprint: out["fingerprint"].(string)}
 	if c != want {
 		t.Fatalf("claims %+v want %+v", c, want)
 	}
@@ -1394,7 +1405,7 @@ func TestWidgetReportInconclusive(t *testing.T) {
 	priv := maps.Clone(comps["privacy"].(map[string]any))
 	priv["webdriver"] = true
 	comps["privacy"] = priv
-	if out := postReport(t, e, body); out["verdict"] != "inconclusive" || len(out) != 1 {
+	if out := postReport(t, e, body); out["verdict"] != "inconclusive" || out["fingerprint"] == nil || len(out) != 2 {
 		t.Fatalf("webdriver outcome %v", out)
 	}
 	if rep := e.store.reports[0]; rep.Verdict != "inconclusive" || rep.TokenIssuedAt != nil || !rep.PowOK {
@@ -1552,7 +1563,7 @@ func TestWidgetReportPowFailed(t *testing.T) {
 	}
 	body := widgetBody(t, e, ch, id)
 	body["pow"] = bad
-	if out := postReport(t, e, body); out["verdict"] != "pow_failed" || len(out) != 1 {
+	if out := postReport(t, e, body); out["verdict"] != "pow_failed" || out["fingerprint"] == nil || len(out) != 2 {
 		t.Fatalf("outcome %v", out)
 	}
 	if len(e.store.reports) != 1 {
@@ -1585,7 +1596,7 @@ func TestWidgetReportInvalid(t *testing.T) {
 			b["challenge"] = payload + "." + first + mac[1:]
 		},
 		"expired":           func(e *env, _ map[string]any) { e.now = testNow.Add(11 * time.Minute) },
-		"long challenge":    func(_ *env, b map[string]any) { b["challenge"] = strings.Repeat("a", 769) },
+		"long challenge":    func(_ *env, b map[string]any) { b["challenge"] = strings.Repeat("a", 1025) },
 		"empty challenge":   func(_ *env, b map[string]any) { b["challenge"] = "" },
 		"non-digit pow":     func(_ *env, b map[string]any) { b["pow"] = "12a" },
 		"long pow":          func(_ *env, b map[string]any) { b["pow"] = strings.Repeat("1", 33) },
@@ -1663,7 +1674,7 @@ func TestWidgetReportStoreError(t *testing.T) {
 	e := newEnv(t, nil)
 	e.store.reportErr = errBoom
 	ch, id := mintTestChallenge(t, e, "https://shop.example")
-	if out := postReport(t, e, widgetBody(t, e, ch, id)); out["verdict"] != "inconclusive" || len(out) != 1 {
+	if out := postReport(t, e, widgetBody(t, e, ch, id)); out["verdict"] != "inconclusive" || out["fingerprint"] == nil || len(out) != 2 {
 		t.Fatalf("outcome %v", out)
 	}
 }

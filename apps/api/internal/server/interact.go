@@ -26,13 +26,13 @@ type interactBody struct {
 	trace          interaction.Trace
 }
 
-// parseInteract applies the interact bounds: challenge 1..768 bytes, pow
-// 1..32 ASCII digits, trace an object that decodes into a valid Trace.
-// Unknown trace keys are ignored.
+// parseInteract applies the interact bounds: challenge 1..MaxChallengeLen
+// bytes, pow 1..32 ASCII digits, trace an object that decodes into a valid
+// Trace. Unknown trace keys are ignored.
 func parseInteract(raw map[string]any) (interactBody, bool) {
 	var b interactBody
 	var ok bool
-	if b.challenge, ok = raw["challenge"].(string); !ok || len(b.challenge) < 1 || len(b.challenge) > 768 {
+	if b.challenge, ok = raw["challenge"].(string); !ok || len(b.challenge) < 1 || len(b.challenge) > widgettoken.MaxChallengeLen {
 		return b, false
 	}
 	if b.pow, ok = raw["pow"].(string); !ok || !validPow(b.pow) {
@@ -116,14 +116,17 @@ func (s *server) processInteract(r *http.Request) widgetOutcome {
 	// The conditional update is the single-use check, so it precedes issuance.
 	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer cancel()
-	if _, err := s.Store.UpgradeWidgetReport(uctx, key.ID, ch.ID, verdict, summary, issuedAt); err != nil {
+	rep, err := s.Store.UpgradeWidgetReport(uctx, key.ID, ch.ID, verdict, summary, issuedAt)
+	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			s.Logger.Error("server: upgrade widget report failed", "err", err, "request_id", requestIDFrom(ctx))
 		}
 		return invalid
 	}
-	if !passed {
-		return widgetOutcome{Verdict: verdict}
+	// A row from before the device hash has none: the field and claim are absent.
+	out := widgetOutcome{Verdict: verdict, Fingerprint: rep.DeviceHash}
+	if passed {
+		out.Token = s.signWidgetToken(r, key.ID, ch, now, verdictInteractive, tokenSubject{Fingerprint: rep.DeviceHash})
 	}
-	return widgetOutcome{Verdict: verdict, Token: s.signWidgetToken(r, key.ID, ch, now, verdictInteractive)}
+	return out
 }

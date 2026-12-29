@@ -11,6 +11,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -129,6 +130,26 @@ func (s *server) handleWidgetBundle(wa *widgetAssets) http.HandlerFunc {
 type frameData struct {
 	Bundle, Worker, Challenge, Origin string
 	PowBits                           int
+	// Ticket tells the frame it may store the visitor ticket.
+	Ticket bool
+}
+
+// frameBind returns the host's bound value from a frame URL query, "" when
+// there is no b. It is false when b is empty, repeated or not a ValidBind, and
+// when the query does not parse: a dropped pair could be the b the host sent.
+func frameBind(rawQuery string) (string, bool) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", false
+	}
+	b, present := q["b"]
+	if !present {
+		return "", true
+	}
+	if len(b) != 1 || !widgettoken.ValidBind(b[0]) {
+		return "", false
+	}
+	return b[0], true
 }
 
 // handleWidgetJWKS publishes the public signing keys.
@@ -139,7 +160,8 @@ func (s *server) handleWidgetJWKS(w http.ResponseWriter, r *http.Request) {
 
 // handleWidgetFrame renders the frame for the key in ?k=, allowing it to be
 // framed only by the key's allowed origins. An unknown, malformed, missing or
-// revoked key is 403 with an empty body.
+// revoked key is 403 with an empty body. The host's bound value in ?b= goes
+// into the challenge; a b that is present but invalid is 400.
 func (s *server) handleWidgetFrame(wa *widgetAssets) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		k, err := auth.LookupKey(r.Context(), s.KeyCache, s.Store, r.URL.Query().Get("k"))
@@ -152,8 +174,13 @@ func (s *server) handleWidgetFrame(wa *widgetAssets) http.HandlerFunc {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		bind, ok := frameBind(r.URL.RawQuery)
+		if !ok {
+			writeError(w, http.StatusBadRequest, codeBadRequest, "invalid b")
+			return
+		}
 		var active widgettoken.Key
-		ok := false
+		ok = false
 		if s.Signing != nil {
 			active, ok = s.Signing.Active(s.Now())
 		}
@@ -166,11 +193,11 @@ func (s *server) handleWidgetFrame(wa *widgetAssets) http.HandlerFunc {
 		origin := widgettoken.EmbeddingOrigin(r.Header.Get("Referer"))
 		ch := widgettoken.MintChallenge(active.Secret, widgettoken.Challenge{
 			ID: ulid.Make().String(), Expires: s.Now().Add(widgetMatchWindow).Unix(), Bits: s.Cfg.PowBits,
-			Kid: active.Kid, Origin: origin, Key: k.ID,
+			Kid: active.Kid, Origin: origin, Key: k.ID, Bind: bind,
 		})
 		var buf bytes.Buffer
 		data := frameData{Bundle: wa.bundleName, Worker: wa.workerName, Challenge: ch,
-			Origin: origin, PowBits: s.Cfg.PowBits}
+			Origin: origin, PowBits: s.Cfg.PowBits, Ticket: s.Cfg.WidgetVisitorTicket}
 		if err := wa.frame.Execute(&buf, data); err != nil {
 			s.Logger.Error("server: widget frame template failed", "err", err, "request_id", requestIDFrom(r.Context()))
 			writeError(w, http.StatusInternalServerError, codeInternal, "internal server error")
@@ -229,10 +256,20 @@ const (
 // iframe and may be in a private window.
 var widgetReportOptions = fingerprint.Options{Stabilize: []string{"private", "iframe"}}
 
+// widgetDeviceOptions is the device hash's stabilization: the report's, plus
+// "vpn", which removes the ip component so the hash survives a network change.
+var widgetDeviceOptions = fingerprint.Options{Stabilize: []string{"private", "iframe", "vpn"}}
+
 // widgetOutcome is the /widget/report response.
 type widgetOutcome struct {
 	Verdict string `json:"verdict"`
 	Token   string `json:"token,omitempty"`
+	// Fingerprint is the report's device hash, on every verdict but invalid.
+	// Without a token it is unsigned.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// VisitorID and Ticket accompany a token.
+	VisitorID string `json:"visitor_id,omitempty"`
+	Ticket    string `json:"ticket,omitempty"`
 	// Interactive offers the second, harder challenge to an inconclusive
 	// visitor whose reputation alone held the pass back.
 	Interactive *interactiveOffer `json:"interactive,omitempty"`
@@ -249,8 +286,9 @@ type interactiveOffer struct {
 }
 
 // interactiveOffer mints the interactive-stage challenge for ch with the
-// secret of the key that signed ch: same id, expiry, signing key, API key and
-// origin, at the configured extra difficulty. now is the handler's clock.
+// secret of the key that signed ch: same id, expiry, signing key, API key,
+// origin and bound value, at the configured extra difficulty. now is the
+// handler's clock.
 func (s *server) interactiveOffer(ch widgettoken.Challenge, secret []byte, now time.Time) *interactiveOffer {
 	next := ch
 	next.Bits = s.Cfg.PowBits + s.Cfg.WidgetInteractiveExtraBits
@@ -265,12 +303,13 @@ type widgetReportBody struct {
 	components                 map[string]any
 }
 
-// parseWidgetReport applies the report bounds: challenge 1..768 bytes, pow
-// 1..32 ASCII digits, components an object, clientHash absent or 1..64 hex.
+// parseWidgetReport applies the report bounds: challenge 1..MaxChallengeLen
+// bytes, pow 1..32 ASCII digits, components an object, clientHash absent or
+// 1..64 hex.
 func parseWidgetReport(raw map[string]any) (widgetReportBody, bool) {
 	var b widgetReportBody
 	var ok bool
-	if b.challenge, ok = raw["challenge"].(string); !ok || len(b.challenge) < 1 || len(b.challenge) > 768 {
+	if b.challenge, ok = raw["challenge"].(string); !ok || len(b.challenge) < 1 || len(b.challenge) > widgettoken.MaxChallengeLen {
 		return b, false
 	}
 	if b.pow, ok = raw["pow"].(string); !ok || !validPow(b.pow) {
@@ -347,6 +386,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	}
 	sc, ja4 := serverComponents(r, view, requestOrder(r), s.Cfg, addr, lookup)
 	merged := fingerprint.Merge(body.components, filterServer(sc, body.components, widgetReportOptions))
+	deviceHash := fingerprint.Hash(fingerprint.Merge(body.components, filterServer(sc, body.components, widgetDeviceOptions)))
 	in, h2fpStr := s.classifyInput(r, view, body.components, lookup, ja4)
 	cls := classify.Classify(in)
 	delete(cls.Signals, "canvas_probe_anomaly") // never scored here
@@ -364,6 +404,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 		ClientHash: body.clientHash, IP: s.storedIP(addr), JA4: ja4, H2FP: h2fpStr, UserAgent: in.UserAgent,
 		Components: s.storedComponents(body.components, sc), CreatedAt: now,
 		Hostname: ch.Origin, PowOK: powOK, Verdict: verdict,
+		DeviceHash: deviceHash, Bind: ch.Bind,
 	}
 	rep.Classification, _ = marshalJSON(classificationInfo{Tor: cls.Tor, VPN: cls.VPN, Bot: cls.Bot,
 		Datacenter: cls.Datacenter, PrivateRelay: cls.PrivateRelay, DangerLevel: cls.DangerLevel})
@@ -386,10 +427,10 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 			// A store outage must not mint credentials.
 			verdict = verdictInconclusive
 		}
-		return widgetOutcome{Verdict: verdict}
+		return widgetOutcome{Verdict: verdict, Fingerprint: deviceHash}
 	}
 	if verdict != verdictPass {
-		out := widgetOutcome{Verdict: verdict}
+		out := widgetOutcome{Verdict: verdict, Fingerprint: deviceHash}
 		if verdict == verdictInconclusive && !cls.Bot && s.Cfg.WidgetInteractive {
 			if k, ok := s.Signing.Lookup(ch.Kid); ok {
 				out.Interactive = s.interactiveOffer(ch, k.Secret, now)
@@ -397,12 +438,18 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 		}
 		return out
 	}
-	return widgetOutcome{Verdict: verdict, Token: s.signWidgetToken(r, key.ID, ch, now, verdictPass)}
+	return widgetOutcome{Verdict: verdict, Fingerprint: deviceHash,
+		Token: s.signWidgetToken(r, key.ID, ch, now, verdictPass, tokenSubject{Fingerprint: deviceHash})}
 }
 
-// signWidgetToken signs a pass token for ch with the key active at now, or
-// returns "" (logged) when there is no active key or signing fails.
-func (s *server) signWidgetToken(r *http.Request, keyID string, ch widgettoken.Challenge, now time.Time, verdict string) string {
+// tokenSubject is the device a token speaks for; an empty field is an absent
+// claim.
+type tokenSubject struct{ Fingerprint, VisitorID, VisitorSource string }
+
+// signWidgetToken signs a token for ch and sub with the key active at now,
+// copying the bound value from ch, or returns "" (logged) when there is no
+// active key, signing fails or the token would be too long.
+func (s *server) signWidgetToken(r *http.Request, keyID string, ch widgettoken.Challenge, now time.Time, verdict string, sub tokenSubject) string {
 	rid := requestIDFrom(r.Context())
 	active, ok := s.Signing.Active(now)
 	if !ok {
@@ -416,6 +463,7 @@ func (s *server) signWidgetToken(r *http.Request, keyID string, ch widgettoken.C
 	tok, err := widgettoken.Sign(active.Private, active.Kid, widgettoken.Claims{
 		Issuer: iss, Audience: keyID, ID: ch.ID, IssuedAt: now.Unix(),
 		Expires: now.Add(s.Cfg.WidgetTokenTTL).Unix(), Hostname: ch.Origin, Verdict: verdict,
+		Fingerprint: sub.Fingerprint, VisitorID: sub.VisitorID, VisitorSource: sub.VisitorSource, Bind: ch.Bind,
 	})
 	if err != nil {
 		s.Logger.Error("server: sign widget token failed", "err", err, "request_id", rid)
