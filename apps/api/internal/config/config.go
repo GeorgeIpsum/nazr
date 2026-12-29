@@ -147,6 +147,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			*a = ""
 		}
 	}
+	// Names are looked up as they are stored, and an empty one means disabled.
+	// JA4Header and ClientIPHeader stay as written: trimming them would change
+	// the thumbmarks of a deployment that already sets a padded value.
+	for _, h := range []*string{&c.ProxySecretHeader, &c.JA3Header, &c.HeaderOrderHeader, &c.HeaderCountHeader, &c.ClientAddrHeader, &c.EdgeTLSHeader} {
+		*h = strings.TrimSpace(*h)
+	}
 	// The same value disables an edge header, also one a preset would supply.
 	for _, h := range c.edgeHeaders() {
 		if strings.EqualFold(strings.TrimSpace(environ[h.env]), AddrOff) {

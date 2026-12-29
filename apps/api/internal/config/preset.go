@@ -50,7 +50,7 @@ func applyPreset(c *Config, environ map[string]string) {
 		return
 	}
 	for _, h := range c.edgeHeaders() {
-		if name := strings.ToLower(*h.field); name != "" && !slices.Contains(c.ProxyStripHeaders, name) {
+		if name := strings.ToLower(strings.TrimSpace(*h.field)); name != "" && !slices.Contains(c.ProxyStripHeaders, name) {
 			c.ProxyStripHeaders = append(c.ProxyStripHeaders, name)
 		}
 	}
