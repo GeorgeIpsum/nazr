@@ -127,10 +127,10 @@ function getDeviceProof(options: DeviceProofOptions): Promise<DeviceProof | null
 | The server gave a fingerprint but no token, whatever the reason (`inconclusive` and `pow_failed` are the usual ones) | `{ fingerprint, source: "frame" }`. Unverified: nothing signs it |
 | An error without a fingerprint (`invalid`, a failed request), or no answer within `timeoutMs` | The fallback's result with `source: "fallback"` and no token, or `null` when there is no fallback, or it throws, times out or gives no fingerprint |
 | An invalid `bind` | One console error and no frame, then as the row above |
-| A bad `endpoint` or `apiKey`, or no `document` (server-side rendering) | `null`. The fallback is not called |
+| An `endpoint` that is not an http(s) URL, an empty `apiKey`, or no `document` (server-side rendering) | `null` at once. The fallback is not called |
 
 - It never throws and never rejects.
-- It settles within `timeoutMs` plus `fallbackTimeoutMs`, 15 seconds by default. A blocked frame sends no message, so that case waits the full `timeoutMs` before the fallback.
+- It settles within `timeoutMs` plus `fallbackTimeoutMs`, 15 seconds by default. A blocked frame sends no message, so that case waits the full `timeoutMs` before the fallback. An unknown or revoked `apiKey` behaves the same way: nazr refuses the frame, and the call waits and then uses the fallback.
 - To refresh a token, call it again. Each call mounts its own frame, removes it when done and gets a fresh challenge, so the new token has a new `jti` and can carry a new `bind`. The cost is one frame load, one fingerprint and one proof-of-work. Nothing refreshes by itself when a token expires.
 - Calls share no state with each other, with the loader or with `window.__nazrWidget`.
 - It is passive only. The [interactive step](#interactive-step) is not offered, so a visitor whom the step could rescue gets a fingerprint without a token. Use the loader with `data-container` for that step.
@@ -220,7 +220,7 @@ A `pass` or `interactive` answer can lack its token when nazr could not sign one
 
 ### What the token is
 
-A bearer credential: anyone holding it can present it, once. It is an ES256 JWS (`typ: JWT`) with these claims:
+A bearer credential: anyone holding it can present it, once at siteverify, or until its `exp` to a backend that verifies offline. It is an ES256 JWS (`typ: JWT`) with these claims:
 
 | Claim | Value |
 |---|---|
@@ -228,7 +228,7 @@ A bearer credential: anyone holding it can present it, once. It is an ES256 JWS 
 | `aud` | The id of the API key the widget was loaded with (the key's `id`, not the `nzr_` string) |
 | `jti` | The challenge id. Single use at siteverify |
 | `iat`, `exp` | Issue time and expiry, `NAZR_WIDGET_TOKEN_TTL` apart (default 5 minutes) |
-| `hostname` | The embedding origin nazr observed from the frame's `Referer`, such as `https://example.com`. Empty when the host page sends `Referrer-Policy: no-referrer`, so such a host cannot use the `hostname` check |
+| `hostname` | The embedding origin nazr observed from the frame's `Referer`, such as `https://example.com`. Empty when the host page sends `Referrer-Policy: no-referrer` or `same-origin`, which send no `Referer` to a cross-origin frame, so such a host cannot use the `hostname` check |
 | `verdict` | `pass`, or `interactive` for a token earned through the interactive step |
 | `fp` | The frame's device hash, 32 characters. In every new token |
 | `vid` | The frame visitor id, 26 characters. Absent when nazr could not resolve a visitor, for example on a database error |
@@ -280,7 +280,7 @@ nazr resolves a frame visitor only when it issues a token, in this order:
 | `fp` | The one that most recently showed this `fp` under this key, within `NAZR_VISITOR_MATCH_WINDOW` (default 720h) |
 | `new` | A new one |
 
-- With `vsrc: "fp"`, `vid` is only as unique as `fp`: an identical device without a ticket gets the same `vid`.
+- A `vid` can be shared. A match by `fp` is only as unique as `fp`, so an identical device without a ticket gets the `vid` of the first one. That visitor then gets a ticket for the same `vid`, so two identical devices that were matched once keep sharing it, later with `vsrc: "ticket"`, even after their `fp` values differ. No `vsrc` value proves that a `vid` belongs to one device.
 - Frame visitors are separate from page visitors. A `vid` is never a page `visitorId`, and frame visitors do not count in `visitor_count` or the uniqueness score.
 - Without a ticket, `vid` lasts as long as the same `fp` returns within the match window.
 - A frame visitor not seen for `NAZR_VISITOR_MATCH_WINDOW` is deleted.
@@ -293,6 +293,7 @@ The ticket is what lets `vid` outlive a browser update. It is a small value sign
 Its limits:
 
 - **It can be copied.** A ticket is as strong as a first-party cookie on nazr's origin. Someone who copies it out of a browser profile can carry the `vid` to another device. `fp` is evidence from the current connection; `vid` with `vsrc: "ticket"` is continuity. If the difference matters to you, look at both.
+- **It keeps an earlier match.** A ticket names whichever visitor was found before it, also one found by `fp` alone. It continues a `vid` that two identical devices share; it does not separate them.
 - **It needs storage.** Browsers partition third-party storage by embedding site, or block it. Where the frame cannot store a ticket, or has none for this site yet, the visitor is resolved by `fp`. In Chromium the frame's storage worked in a third-party context; other browsers have not been measured.
 - **It depends on the signing key.** A ticket stops verifying 24 hours after the key that signed it retires (see [the trust boundary](#trust-boundary-and-deployment)). Visitors who return before then get a fresh ticket.
 
@@ -423,6 +424,7 @@ const jwks = createRemoteJWKSet(new URL("https://nazr.example.com/widget/v1/jwks
 export interface NazrDevice {
   fingerprint?: string;
   visitorId?: string;
+  visitorSource?: string; // how visitorId was found: ticket, fp or new
 }
 
 function absentOr(format: RegExp, value: unknown): value is string | undefined {
@@ -441,14 +443,15 @@ export async function verifyNazrToken(
       audience: keyIds, // any one of them
       requiredClaims: ["exp"], // jwtVerify checks it
     });
-    const { iat, hostname, verdict, bind = "", fp, vid } = payload;
+    const { iat, hostname, verdict, bind = "", fp, vid, vsrc } = payload;
     if (iat === undefined || iat > Date.now() / 1000 + 30) return null;
     if (!origins.includes(hostname as string)) return null; // "" is never in the list
     if (!verdicts.includes(verdict as string)) return null;
     if (bind !== expectedBind) return null;
     if (!absentOr(/^[0-9a-f]{32}$/, fp)) return null;
     if (!absentOr(/^[0-9A-HJKMNP-TV-Z]{26}$/, vid)) return null;
-    return { fingerprint: fp, visitorId: vid };
+    if (!absentOr(/^(ticket|fp|new)$/, vsrc)) return null;
+    return { fingerprint: fp, visitorId: vid, visitorSource: vsrc };
   } catch {
     return null;
   }
@@ -463,17 +466,19 @@ var (
 	origins  = []string{"https://example.com", "https://app.example.com"} // the sites you accept
 	verdicts = []string{"pass", "interactive"}                            // drop "interactive" to accept only a passive pass
 
-	fpFormat  = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	vidFormat = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
+	fpFormat   = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	vidFormat  = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{26}$`)
+	vsrcFormat = regexp.MustCompile(`^(ticket|fp|new)$`)
 )
 
 type nazrClaims struct {
 	jwt.RegisteredClaims
-	Hostname    string `json:"hostname"`
-	Verdict     string `json:"verdict"`
-	Fingerprint string `json:"fp"`   // "" when absent
-	VisitorID   string `json:"vid"`  // "" when absent
-	Bind        string `json:"bind"` // "" when absent
+	Hostname      string `json:"hostname"`
+	Verdict       string `json:"verdict"`
+	Fingerprint   string `json:"fp"`   // "" when absent
+	VisitorID     string `json:"vid"`  // "" when absent
+	VisitorSource string `json:"vsrc"` // how VisitorID was found: ticket, fp or new; "" when absent
+	Bind          string `json:"bind"` // "" when absent
 }
 
 // verifyNazrToken checks a token offline. expectedBind is the value you bound
@@ -509,12 +514,14 @@ func verifyNazrToken(tokenString, expectedBind string, keys map[string]*ecdsa.Pu
 		return nil, errors.New("malformed fp")
 	case c.VisitorID != "" && !vidFormat.MatchString(c.VisitorID):
 		return nil, errors.New("malformed vid")
+	case c.VisitorSource != "" && !vsrcFormat.MatchString(c.VisitorSource):
+		return nil, errors.New("unknown vsrc")
 	}
 	return c, nil
 }
 ```
 
-A token issued before the device claims existed has no `fp`, `vid` or `bind`. It still verifies, with absent identifiers, when you expect no bound value.
+A token issued before the device claims existed has no `fp`, `vid`, `vsrc` or `bind`. It still verifies, with absent identifiers, when you expect no bound value.
 
 ### Verify as a third party
 
@@ -531,12 +538,14 @@ The token can be verified by a backend that is not the embedding site and never 
 | `verdict` | One you accept: `pass`, or also `interactive` |
 | `bind` | Equal to the hash of your own request's nonce |
 | `fp`, `vid` | Match their [formats](#device-identifiers) before you store or index them. Either can be absent |
+| `vsrc` | `ticket`, `fp` or `new`, or absent. It does not prove that a `vid` belongs to one device: see [How `vid` is resolved](#how-vid-is-resolved) |
 
 - **One key for several origins.** A key's `allowed_origins` can list several. `aud` is the same for all of them, and `hostname` tells them apart. A backend that serves several keys checks `aud` against a list too, as the snippets do.
-- **`hostname` can be empty.** nazr reads it from the frame's `Referer`. A host page that sends `Referrer-Policy: no-referrer` gets tokens with an empty `hostname`; reject them, and have the site change its policy.
+- **`hostname` can be empty.** nazr reads it from the frame's `Referer`. A host page that sends `Referrer-Policy: no-referrer` or `same-origin` sends no `Referer` to a cross-origin frame and gets tokens with an empty `hostname`; reject them, and have the site change its policy.
 - **`hostname` is what the browser reported.** Set `allowed_origins` on the key as well: browsers then refuse to show the frame on any other origin. A client that is not a browser can send any `Referer`.
 - **Offline verification cannot detect a second use** of a token before its `exp`. `bind` stops a token from being replayed into another session, as long as each session has its own nonce. Single use needs siteverify, and siteverify needs the key's verify secret.
 - **Rotation needs nothing special.** Cache the JWKS for an hour and refetch it once on an unknown `kid`.
+- **A compromised signing key does.** Deleting the key in nazr does not reach a JWKS you already cached: you keep accepting tokens signed with it, forged ones included, until the cache expires, up to an hour. When the nazr operator reports a compromised key, drop the cached JWKS at once. See [the trust boundary](#trust-boundary-and-deployment).
 
 ## Interactive step
 
@@ -686,7 +695,7 @@ The device hash is a second hash of the same report, computed with `private`, `i
 
 ## Trust boundary and deployment
 
-- **Signing keys.** The server needs a signing key to serve frames, report and verify. `nazr serve` creates one on first start (guarded by a database advisory lock, so replicas do not race) and each replica reloads the set every 60 seconds. Rotate with `nazr signing rotate`, which prints `<kid> activates at <time>`; `nazr signing list` shows `KID`, `CREATED`, `ACTIVATES` and `RETIRED`. Rotation takes effect after about an hour (62 minutes: the JWKS cache time plus two reload periods, so every replica has loaded the key before it signs): the new key is in the JWKS from the start, so consumers that cache the JWKS hold it before its first token, while the old key keeps signing until then. The old key then retires and stays published in the JWKS and usable for challenges and verification for 24 hours, so tokens and open frames survive a rotation. Rotation is not a response to a compromised key, because the old key keeps signing for the publish window. For a compromised key, delete its row from `signing_keys` and restart: each replica reloads within a minute, the key is no longer found, and every token it signed fails `siteverify` with `invalid-token` at once.
+- **Signing keys.** The server needs a signing key to serve frames, report and verify. `nazr serve` creates one on first start (guarded by a database advisory lock, so replicas do not race) and each replica reloads the set every 60 seconds. Rotate with `nazr signing rotate`, which prints `<kid> activates at <time>`; `nazr signing list` shows `KID`, `CREATED`, `ACTIVATES` and `RETIRED`. Rotation takes effect after about an hour (62 minutes: the JWKS cache time plus two reload periods, so every replica has loaded the key before it signs): the new key is in the JWKS from the start, so consumers that cache the JWKS hold it before its first token, while the old key keeps signing until then. The old key then retires and stays published in the JWKS and usable for challenges and verification for 24 hours, so tokens and open frames survive a rotation. Rotation is not a response to a compromised key, because the old key keeps signing for the publish window. For a compromised key, delete its row from `signing_keys` and restart: each replica reloads within a minute, the key is no longer found, and every token it signed fails `siteverify` with `invalid-token` at once. A backend that verifies offline with a cached JWKS keeps accepting that key's tokens until its cache expires, up to an hour, so tell those backends to drop their cache.
 - **Plaintext in Postgres.** The signing keys' private halves and HMAC secrets are stored unencrypted in the database, alongside the API-key hashes. Whoever can read the database can mint tokens, challenges and continuity tickets. Restrict database access and backups accordingly. Verify secrets, by contrast, are stored as SHA-256 hashes.
 - **The frame decides.** The verdict comes from the frame's own connection and the report it posts; the loader and your page only relay a token. A hostile page script can drop or replace the loader, but it cannot obtain a token for a visit the frame did not pass, and a token is single use at siteverify.
 

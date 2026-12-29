@@ -55,7 +55,9 @@ resolves once. It never rejects, and it shares no state with other calls, the lo
 - `source: "fallback"`: the frame gave no fingerprint (blocked, timed out, `invalid` or a network
   error) and the optional `fallback` function supplied one. It is a different value from the
   frame's for the same device. Without a `fallback`, or when it fails, the result is `null`.
-- A bad `endpoint` or `apiKey`, or no `document`, resolves `null` without calling the `fallback`.
+- An `endpoint` that is not an http(s) URL, an empty `apiKey`, or no `document` resolves `null` at once,
+  without calling the `fallback`. An unknown or revoked `apiKey` behaves like a blocked frame: the call
+  waits the full `timeoutMs`, then uses the `fallback`.
 
 Options:
 
