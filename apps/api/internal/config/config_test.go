@@ -28,12 +28,16 @@ func TestLoadDefaults(t *testing.T) {
 		"VisitorMatchWindow": 720 * time.Hour, "StoreIP": "raw", "StoreComponents": false,
 		"EventRetention": 2160 * time.Hour, "UAJA4MinObservations": 20,
 		"CollectSampleRate": 0.01, "CORSOrigins": []string{"*"},
+		"ProxyHashTLS": true, "ProxyPreset": "", "ProxySecretHeader": "",
 	}
 	v := reflect.ValueOf(c)
 	for f, w := range want {
 		if got := v.FieldByName(f).Interface(); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s = %#v, want %#v", f, got, w)
 		}
+	}
+	if len(c.ProxySecret) != 0 || len(c.ProxyStripHeaders) != 0 {
+		t.Errorf("ProxySecret = %q, ProxyStripHeaders = %q, want both empty", c.ProxySecret, c.ProxyStripHeaders)
 	}
 	if err := c.Validate(); err != nil {
 		t.Errorf("defaults should validate: %v", err)
@@ -120,6 +124,7 @@ func TestRedactedHidesSecrets(t *testing.T) {
 		"NAZR_DATABASE_URL": "postgres://u:p@h/db", "NAZR_REDIS_URL": "redis://:p@h",
 		"NAZR_TLS_KEY_PEM": "KEY", "NAZR_MAXMIND_LICENSE_KEY": "lic",
 		"NAZR_ADMIN_TOKEN": "tok", "NAZR_IP_HASH_SALT": "salt", "NAZR_JA4DB_TOKEN": "ja4tok",
+		"NAZR_PROXY_SECRET": "edge-edge-edge-edge-1,edge-edge-edge-edge-2",
 	}
 	in := map[string]string{"NAZR_LOG_LEVEL": "debug"}
 	for k, v := range secrets {
@@ -310,5 +315,75 @@ func TestWidgetVisitorTicketDefault(t *testing.T) {
 	}
 	if _, err := Load(lookupFrom(map[string]string{"NAZR_WIDGET_VISITOR_TICKET": "maybe"})); err == nil {
 		t.Error("NAZR_WIDGET_VISITOR_TICKET=maybe: want a load error")
+	}
+}
+
+func TestValidateProxySecret(t *testing.T) {
+	const a, b = "edge-edge-edge-edge-1", "edge-edge-edge-edge-2"
+	bad := []map[string]string{
+		{"NAZR_PROXY_SECRET": a},                        // secret without a header
+		{"NAZR_PROXY_SECRET_HEADER": "x-origin-verify"}, // header without a secret
+		{"NAZR_PROXY_SECRET_HEADER": "x-origin-verify", "NAZR_PROXY_SECRET": strings.Repeat("s", 15)},
+		{"NAZR_PROXY_SECRET_HEADER": "x-origin-verify", "NAZR_PROXY_SECRET": a + "," + b + "," + a},
+		{"NAZR_PROXY_SECRET_HEADER": "x-origin-verify", "NAZR_PROXY_SECRET": a + "," + strings.Repeat("s", 15)},
+	}
+	for _, env := range bad {
+		if err := mustLoad(t, env).Validate(); err == nil || !strings.Contains(err.Error(), "NAZR_PROXY_SECRET") {
+			t.Errorf("%v: want an error naming NAZR_PROXY_SECRET, got %v", env, err)
+		}
+	}
+	good := []map[string]string{
+		{"NAZR_PROXY_SECRET_HEADER": "x-origin-verify", "NAZR_PROXY_SECRET": a},
+		{"NAZR_PROXY_SECRET_HEADER": "X-Origin-Verify", "NAZR_PROXY_SECRET": " " + a + " , " + b},
+		{"NAZR_PROXY_SECRET_HEADER": "x-origin-verify", "NAZR_PROXY_SECRET": strings.Repeat("s", 16)},
+	}
+	for _, env := range good {
+		c := mustLoad(t, env)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%v: %v", env, err)
+		}
+	}
+	if c := mustLoad(t, good[1]); !reflect.DeepEqual(c.ProxySecret, []string{a, b}) {
+		t.Errorf("secrets not trimmed: %q", c.ProxySecret)
+	}
+}
+
+func TestValidateProxySecretHeaderName(t *testing.T) {
+	base := func(name string, extra map[string]string) map[string]string {
+		m := map[string]string{"NAZR_TLS_MODE": "proxied", "NAZR_PROXY_SECRET": "edge-edge-edge-edge-1", "NAZR_PROXY_SECRET_HEADER": name}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
+	}
+	for _, name := range []string{"user-agent", "Accept", "accept-encoding", "accept-language", "sec-ch-ua", "Sec-CH-UA-Platform",
+		"cookie", "referer", "host", "origin", "content-type", "content-length", "x-api-key", "Authorization",
+		"x-ja4", "X-Forwarded-For"} {
+		if err := mustLoad(t, base(name, nil)).Validate(); err == nil || !strings.Contains(err.Error(), "NAZR_PROXY_SECRET_HEADER") {
+			t.Errorf("%s: want an error naming NAZR_PROXY_SECRET_HEADER, got %v", name, err)
+		}
+	}
+	// Each configured edge input header is refused as well.
+	for k, name := range map[string]string{"NAZR_JA3_HEADER": "x-edge-ja3", "NAZR_HEADER_ORDER_HEADER": "x-edge-order",
+		"NAZR_HEADER_COUNT_HEADER": "x-edge-count", "NAZR_CLIENT_ADDR_HEADER": "x-edge-addr", "NAZR_EDGE_TLS_HEADER": "x-edge-tls"} {
+		if err := mustLoad(t, base(strings.ToUpper(name), map[string]string{k: name})).Validate(); err == nil {
+			t.Errorf("%s=%s accepted as the secret header too", k, name)
+		}
+	}
+	// x-ja4 is free once the JA4 input is off.
+	if err := mustLoad(t, base("x-ja4", map[string]string{"NAZR_JA4_HEADER": "off"})).Validate(); err != nil {
+		t.Errorf("x-ja4 with the JA4 input off: %v", err)
+	}
+	// Under the cloudfront preset the edge cannot add these names.
+	for _, name := range []string{"x-amz-origin-auth", "X-Edge-Auth", "cloudfront-viewer-tls"} {
+		if err := mustLoad(t, base(name, map[string]string{"NAZR_PROXY_PRESET": "cloudfront"})).Validate(); err == nil {
+			t.Errorf("%s accepted under the cloudfront preset", name)
+		}
+	}
+	if err := mustLoad(t, base("x-amz-origin-auth", nil)).Validate(); err != nil {
+		t.Errorf("x-amz- name without the preset: %v", err)
+	}
+	if err := mustLoad(t, base("x-origin-verify", map[string]string{"NAZR_PROXY_PRESET": "cloudfront"})).Validate(); err != nil {
+		t.Errorf("x-origin-verify under the preset: %v", err)
 	}
 }

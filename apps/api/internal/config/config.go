@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/caarlos0/env/v11"
 )
@@ -35,7 +37,17 @@ type Config struct {
 	ProxyProtocol      bool     `env:"NAZR_PROXY_PROTOCOL"`
 	TrustedProxies     []string `env:"NAZR_TRUSTED_PROXIES"`
 	ClientIPHeader     string   `env:"NAZR_CLIENT_IP_HEADER" envDefault:"x-forwarded-for"`
-	JA4Header          string   `env:"NAZR_JA4_HEADER" envDefault:"x-ja4"`
+	JA4Header          string   `env:"NAZR_JA4_HEADER" envDefault:"x-ja4"` // "off" disables, as for the five edge headers below
+	JA3Header          string   `env:"NAZR_JA3_HEADER"`
+	HeaderOrderHeader  string   `env:"NAZR_HEADER_ORDER_HEADER"`
+	HeaderCountHeader  string   `env:"NAZR_HEADER_COUNT_HEADER"`
+	ClientAddrHeader   string   `env:"NAZR_CLIENT_ADDR_HEADER"`
+	EdgeTLSHeader      string   `env:"NAZR_EDGE_TLS_HEADER"`
+	ProxySecretHeader  string   `env:"NAZR_PROXY_SECRET_HEADER"`
+	ProxySecret        []string `env:"NAZR_PROXY_SECRET" secret:"true"` // one value, or two during a rotation
+	ProxyStripHeaders  []string `env:"NAZR_PROXY_STRIP_HEADERS"`
+	ProxyHashTLS       bool     `env:"NAZR_PROXY_HASH_TLS" envDefault:"true"`
+	ProxyPreset        string   `env:"NAZR_PROXY_PRESET"` // empty or a key of presets
 	CORSOrigins        []string `env:"NAZR_CORS_ORIGINS" envDefault:"*"`
 	AdminToken         string   `env:"NAZR_ADMIN_TOKEN" secret:"true"`
 	DefaultRateLimit   int      `env:"NAZR_DEFAULT_RATE_LIMIT" envDefault:"600"`
@@ -81,10 +93,31 @@ type Config struct {
 	WidgetVisitorTicket        bool `env:"NAZR_WIDGET_VISITOR_TICKET" envDefault:"true"`      // issue and accept the continuity ticket
 }
 
-// AddrOff is the NAZR_HTTP_ADDR / NAZR_METRICS_ADDR value (case-insensitive)
-// that disables that listener. Load turns it into an empty address. An empty
-// value cannot: the env library treats it as unset and applies the default.
+// AddrOff is the value (case-insensitive) that disables a listener address
+// (NAZR_HTTP_ADDR, NAZR_METRICS_ADDR) or an edge header setting
+// (NAZR_JA4_HEADER, NAZR_JA3_HEADER, NAZR_HEADER_ORDER_HEADER,
+// NAZR_HEADER_COUNT_HEADER, NAZR_CLIENT_ADDR_HEADER, NAZR_EDGE_TLS_HEADER).
+// Load turns it into an empty string. An empty value cannot: the env library
+// treats it as unset and applies the default, and a preset fills it.
 const AddrOff = "off"
+
+type edgeHeader struct {
+	env   string
+	field *string
+}
+
+// edgeHeaders lists the settings that name an edge input header. After Load
+// an empty field means that input is disabled.
+func (c *Config) edgeHeaders() []edgeHeader {
+	return []edgeHeader{
+		{"NAZR_JA4_HEADER", &c.JA4Header},
+		{"NAZR_JA3_HEADER", &c.JA3Header},
+		{"NAZR_HEADER_ORDER_HEADER", &c.HeaderOrderHeader},
+		{"NAZR_HEADER_COUNT_HEADER", &c.HeaderCountHeader},
+		{"NAZR_CLIENT_ADDR_HEADER", &c.ClientAddrHeader},
+		{"NAZR_EDGE_TLS_HEADER", &c.EdgeTLSHeader},
+	}
+}
 
 // Load reads configuration through lookup, which receives full variable names
 // such as "NAZR_TLS_MODE". The process environment is never consulted.
@@ -114,6 +147,13 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			*a = ""
 		}
 	}
+	// The same value disables an edge header, also one a preset would supply.
+	for _, h := range c.edgeHeaders() {
+		if strings.EqualFold(strings.TrimSpace(environ[h.env]), AddrOff) {
+			*h.field = ""
+		}
+	}
+	applyPreset(&c, environ)
 	if c.ACMEDir == "" && len(c.ACMEDomains) > 0 {
 		c.ACMEDir = filepath.Join(c.DataDir, "acme")
 	}
@@ -147,6 +187,22 @@ func (c Config) Validate() error {
 	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
 		errs = append(errs, errors.New("NAZR_TLS_CERT_FILE and NAZR_TLS_KEY_FILE: set both or neither"))
 	}
+	if c.ProxyPreset != "" && !knownPreset(c.ProxyPreset) {
+		errs = append(errs, fmt.Errorf("NAZR_PROXY_PRESET: %q is not a known preset", c.ProxyPreset))
+	}
+	secretHeader := strings.ToLower(strings.TrimSpace(c.ProxySecretHeader))
+	if (secretHeader == "") != (len(c.ProxySecret) == 0) {
+		errs = append(errs, errors.New("NAZR_PROXY_SECRET_HEADER and NAZR_PROXY_SECRET: set both or neither"))
+	}
+	if len(c.ProxySecret) > 2 {
+		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET: %d values, at most 2 are allowed", len(c.ProxySecret)))
+	}
+	if slices.ContainsFunc(c.ProxySecret, func(s string) bool { return utf8.RuneCountInString(s) < minProxySecretLen }) {
+		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET: each value must have at least %d characters", minProxySecretLen))
+	}
+	if secretHeader != "" && c.secretHeaderTaken(secretHeader) {
+		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET_HEADER: %q is reserved, is another input header, or cannot be added by the preset's edge", secretHeader))
+	}
 	switch c.StoreIP {
 	case "raw", "hash":
 	default:
@@ -174,6 +230,29 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("NAZR_WIDGET_INTERACTIVE_EXTRA_BITS: NAZR_POW_BITS + extra bits (%d) exceeds 32", c.PowBits+c.WidgetInteractiveExtraBits))
 	}
 	return errors.Join(errs...)
+}
+
+const minProxySecretLen = 16
+
+// reservedSecretHeaders are headers a browser or an API client sends, so none
+// of them can carry the edge secret.
+var reservedSecretHeaders = []string{"user-agent", "accept", "accept-encoding", "accept-language", "cookie", "referer",
+	"host", "origin", "content-type", "content-length", "x-api-key", "authorization"}
+
+// secretHeaderTaken reports whether name (lowercase) cannot be the header that
+// carries the edge secret: it is reserved, it is already an input, or the edge
+// of the preset cannot add it to an origin request.
+func (c Config) secretHeaderTaken(name string) bool {
+	if slices.Contains(reservedSecretHeaders, name) || strings.HasPrefix(name, "sec-ch-ua") ||
+		strings.EqualFold(strings.TrimSpace(c.ClientIPHeader), name) {
+		return true
+	}
+	for _, h := range c.edgeHeaders() {
+		if strings.EqualFold(strings.TrimSpace(*h.field), name) {
+			return true
+		}
+	}
+	return c.ProxyPreset == "cloudfront" && (strings.HasPrefix(name, "x-amz-") || strings.HasPrefix(name, "x-edge-"))
 }
 
 // Redacted returns every setting keyed by its NAZR_* name as a string, with
