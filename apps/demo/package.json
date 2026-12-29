@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@nazr/thumbmark": "workspace:*"
+    "@nazr/thumbmark": "workspace:*",
+    "@nazr/widget": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",

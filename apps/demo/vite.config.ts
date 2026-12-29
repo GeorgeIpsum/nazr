@@ -6,7 +6,13 @@ export default defineConfig({
   base: "./",
   build: {
     target: "es2022",
-    rollupOptions: { input: { main: "index.html", widget: "widget-host.html" } },
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        widget: "widget-host.html",
+        deviceProof: "device-proof.html",
+      },
+    },
   },
   test: { environment: "node", exclude: ["e2e/**", "node_modules/**", "dist/**"] },
 });

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>nazr device proof</title>
+    <!--
+      Function-call example and e2e fixture: device-proof.html?key=<api key>&endpoint=<api origin>
+      defines window.__nazrGetProof({ bind, fallback, timeoutMs }), which calls getDeviceProof
+      from @nazr/widget and shows the result. Every call is a fresh proof.
+    -->
+  </head>
+  <body>
+    <p id="status">call window.__nazrGetProof() for a device proof</p>
+    <script type="module" src="./src/device-proof.ts"></script>
+  </body>
+</html>

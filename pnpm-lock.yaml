@@ -35,6 +35,9 @@ importers:
       '@nazr/thumbmark':
         specifier: workspace:*
         version: link:../../packages/thumbmark
+      '@nazr/widget':
+        specifier: workspace:*
+        version: link:../../packages/widget
     devDependencies:
       '@playwright/test':
         specifier: ^1.66.1
