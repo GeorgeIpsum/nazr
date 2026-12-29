@@ -161,7 +161,8 @@ func (s *server) handleWidgetJWKS(w http.ResponseWriter, r *http.Request) {
 // handleWidgetFrame renders the frame for the key in ?k=, allowing it to be
 // framed only by the key's allowed origins. An unknown, malformed, missing or
 // revoked key is 403 with an empty body. The host's bound value in ?b= goes
-// into the challenge; a b that is present but invalid is 400.
+// into the challenge; a b that is present but invalid is 400, and so is a
+// query string that does not parse.
 func (s *server) handleWidgetFrame(wa *widgetAssets) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		k, err := auth.LookupKey(r.Context(), s.KeyCache, s.Store, r.URL.Query().Get("k"))
@@ -301,11 +302,12 @@ func (s *server) interactiveOffer(ch widgettoken.Challenge, secret []byte, now t
 type widgetReportBody struct {
 	challenge, pow, clientHash string
 	components                 map[string]any
+	ticket                     string // not verified; "" when absent or not a string
 }
 
 // parseWidgetReport applies the report bounds: challenge 1..MaxChallengeLen
 // bytes, pow 1..32 ASCII digits, components an object, clientHash absent or
-// 1..64 hex.
+// 1..64 hex. A ticket that is not a string is ignored.
 func parseWidgetReport(raw map[string]any) (widgetReportBody, bool) {
 	var b widgetReportBody
 	var ok bool
@@ -323,6 +325,7 @@ func parseWidgetReport(raw map[string]any) (widgetReportBody, bool) {
 			return b, false
 		}
 	}
+	b.ticket, _ = raw["ticket"].(string)
 	return b, true
 }
 
@@ -347,8 +350,9 @@ func (s *server) handleWidgetReport(w http.ResponseWriter, r *http.Request) {
 }
 
 // processWidgetReport verifies the challenge and proof-of-work, classifies
-// the frame's request, stores the report keyed by the challenge id and signs
-// a token on pass. Only a stored, first-use pass yields a token.
+// the frame's request, stores the report keyed by the challenge id and, on
+// pass, resolves the frame visitor and signs a token. Only a stored,
+// first-use pass yields a token.
 func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	invalid := widgetOutcome{Verdict: verdictInvalid}
 	ctx := r.Context()
@@ -386,7 +390,9 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	}
 	sc, ja4 := serverComponents(r, view, requestOrder(r), s.Cfg, addr, lookup)
 	merged := fingerprint.Merge(body.components, filterServer(sc, body.components, widgetReportOptions))
-	deviceHash := fingerprint.Hash(fingerprint.Merge(body.components, filterServer(sc, body.components, widgetDeviceOptions)))
+	device := fingerprint.Merge(body.components, filterServer(sc, body.components, widgetDeviceOptions))
+	delete(device, "ip") // one the client sent; the server's is filtered already
+	deviceHash := fingerprint.Hash(device)
 	in, h2fpStr := s.classifyInput(r, view, body.components, lookup, ja4)
 	cls := classify.Classify(in)
 	delete(cls.Signals, "canvas_probe_anomaly") // never scored here
@@ -438,8 +444,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 		}
 		return out
 	}
-	return widgetOutcome{Verdict: verdict, Fingerprint: deviceHash,
-		Token: s.signWidgetToken(r, key.ID, ch, now, verdictPass, tokenSubject{Fingerprint: deviceHash})}
+	return s.issueWidgetToken(r, key.ID, ch, now, body.ticket, widgetOutcome{Verdict: verdict, Fingerprint: deviceHash})
 }
 
 // tokenSubject is the device a token speaks for; an empty field is an absent

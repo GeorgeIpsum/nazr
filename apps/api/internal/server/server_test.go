@@ -1327,13 +1327,13 @@ func TestWidgetReportPass(t *testing.T) {
 	e := newEnv(t, nil)
 	ch, id := mintTestChallenge(t, e, "https://shop.example")
 	out := postReport(t, e, widgetBody(t, e, ch, id))
-	if out["verdict"] != "pass" || out["fingerprint"] == nil || len(out) != 3 {
+	if out["verdict"] != "pass" || out["fingerprint"] == nil || out["visitor_id"] == nil || out["ticket"] == nil || len(out) != 5 {
 		t.Fatalf("outcome %v", out)
 	}
 	c := parseTestToken(t, out["token"])
 	want := widgettoken.Claims{Issuer: "https://example.com", Audience: keyID, ID: id, IssuedAt: testNow.Unix(),
 		Expires: testNow.Add(5 * time.Minute).Unix(), Hostname: "https://shop.example", Verdict: "pass",
-		Fingerprint: out["fingerprint"].(string)}
+		Fingerprint: out["fingerprint"].(string), VisitorID: out["visitor_id"].(string), VisitorSource: "new"}
 	if c != want {
 		t.Fatalf("claims %+v want %+v", c, want)
 	}

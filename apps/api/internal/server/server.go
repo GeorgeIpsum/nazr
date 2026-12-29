@@ -44,6 +44,7 @@ type StoreAPI interface {
 	SetKeySecret(ctx context.Context, id, hash, prefix string) error
 	MarkWidgetVerified(ctx context.Context, keyID, id string) (store.WidgetReport, error)
 	UpgradeWidgetReport(ctx context.Context, keyID, id, verdict string, interaction json.RawMessage, issuedAt *time.Time) (store.WidgetReport, error)
+	ResolveWidgetVisitor(ctx context.Context, in store.WidgetVisitorInput) (store.WidgetVisitor, error)
 	WidgetReportCorrelation(ctx context.Context, keyID, id string, window time.Duration) (store.WidgetCorrelation, error)
 }
 

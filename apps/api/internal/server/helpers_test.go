@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -80,10 +81,22 @@ type fakeStore struct {
 	corrArgs       [3]string // keyID, id, window
 	upgradeErr     error
 	upgradeCalls   int
+
+	visitorErr     error
+	visitorCalls   []store.WidgetVisitorInput
+	widgetVisitors map[string]string // visitor id -> key id
+	visitorHashes  []visitorHash
+}
+
+// visitorHash is one widget_visitor_hashes row.
+type visitorHash struct {
+	keyID, visitorID, deviceHash string
+	lastSeen                     time.Time
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{keys: map[string]*store.APIKey{}, byID: map[string]*store.APIKey{}, secrets: map[string]*store.APIKey{}}
+	return &fakeStore{keys: map[string]*store.APIKey{}, byID: map[string]*store.APIKey{}, secrets: map[string]*store.APIKey{},
+		widgetVisitors: map[string]string{}}
 }
 
 func (f *fakeStore) addKey(hash string, k *store.APIKey) {
@@ -676,4 +689,34 @@ func (f *fakeStore) UpgradeWidgetReport(_ context.Context, keyID, id, verdict st
 		return *r, nil
 	}
 	return store.WidgetReport{}, store.ErrNotFound
+}
+
+// ResolveWidgetVisitor mirrors the store: the ticket's visitor, else the one
+// that last showed the device hash within the window, else a new one.
+func (f *fakeStore) ResolveWidgetVisitor(_ context.Context, in store.WidgetVisitorInput) (store.WidgetVisitor, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.visitorCalls = append(f.visitorCalls, in)
+	if f.visitorErr != nil {
+		return store.WidgetVisitor{}, f.visitorErr
+	}
+	rep := slices.IndexFunc(f.reports, func(r store.WidgetReport) bool { return r.ID == in.ReportID && r.APIKeyID == in.KeyID })
+	if in.DeviceHash == "" || rep < 0 {
+		return store.WidgetVisitor{}, store.ErrNotFound
+	}
+	v := store.WidgetVisitor{ID: in.NewID, Source: "new"}
+	if in.TicketVisitorID != "" && f.widgetVisitors[in.TicketVisitorID] == in.KeyID {
+		v = store.WidgetVisitor{ID: in.TicketVisitorID, Source: "ticket"}
+	} else {
+		var last time.Time
+		for _, h := range f.visitorHashes {
+			if h.keyID == in.KeyID && h.deviceHash == in.DeviceHash && !h.lastSeen.Before(in.Since) && h.lastSeen.After(last) {
+				v, last = store.WidgetVisitor{ID: h.visitorID, Source: "fp"}, h.lastSeen
+			}
+		}
+	}
+	f.widgetVisitors[v.ID] = in.KeyID
+	f.visitorHashes = append(f.visitorHashes, visitorHash{in.KeyID, v.ID, in.DeviceHash, in.Now})
+	f.reports[rep].VisitorID, f.reports[rep].VisitorSource = v.ID, v.Source
+	return v, nil
 }

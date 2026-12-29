@@ -98,7 +98,7 @@ func TestInteractSuccess(t *testing.T) {
 	e := newEnv(t, interactConfig)
 	ch, id, bits := seedOffer(t, e)
 	out := postInteract(t, e, interactReqBody(t, ch, id, bits, cleanTrace()))
-	if out["verdict"] != "interactive" || out["fingerprint"] == nil || len(out) != 3 {
+	if out["verdict"] != "interactive" || out["fingerprint"] == nil || out["visitor_id"] == nil || out["ticket"] == nil || len(out) != 5 {
 		t.Fatalf("outcome %v", out)
 	}
 	c := parseTestToken(t, out["token"])

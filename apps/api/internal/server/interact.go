@@ -24,11 +24,12 @@ const (
 type interactBody struct {
 	challenge, pow string
 	trace          interaction.Trace
+	ticket         string // not verified; "" when absent or not a string
 }
 
 // parseInteract applies the interact bounds: challenge 1..MaxChallengeLen
 // bytes, pow 1..32 ASCII digits, trace an object that decodes into a valid
-// Trace. Unknown trace keys are ignored.
+// Trace. Unknown trace keys and a ticket that is not a string are ignored.
 func parseInteract(raw map[string]any) (interactBody, bool) {
 	var b interactBody
 	var ok bool
@@ -46,6 +47,7 @@ func parseInteract(raw map[string]any) (interactBody, bool) {
 	if err != nil || json.Unmarshal(tb, &b.trace) != nil || !b.trace.Valid() {
 		return b, false
 	}
+	b.ticket, _ = raw["ticket"].(string)
 	return b, true
 }
 
@@ -126,7 +128,7 @@ func (s *server) processInteract(r *http.Request) widgetOutcome {
 	// A row from before the device hash has none: the field and claim are absent.
 	out := widgetOutcome{Verdict: verdict, Fingerprint: rep.DeviceHash}
 	if passed {
-		out.Token = s.signWidgetToken(r, key.ID, ch, now, verdictInteractive, tokenSubject{Fingerprint: rep.DeviceHash})
+		out = s.issueWidgetToken(r, key.ID, ch, now, body.ticket, out)
 	}
 	return out
 }

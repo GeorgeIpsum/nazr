@@ -74,6 +74,8 @@ func TestFrameBindInvalid(t *testing.T) {
 		"&b=", "&b", "&b=a&b=b", "&b=a%20b", "&b=a%2Bb", "&b=" + strings.Repeat("a", 129),
 		// url.Values drops these pairs, so b would silently go missing.
 		"&b=a;b", "&b=%zz",
+		// Any query that does not parse is refused, whatever pair is at fault.
+		"&b=abc&x=%zz", "&x=%zz",
 	} {
 		w := getFrame(e, query)
 		wantError(t, w, http.StatusBadRequest, "bad_request")
@@ -95,12 +97,17 @@ func TestFrameBindInvalid(t *testing.T) {
 	}
 }
 
-func TestFrameTicketSwitch(t *testing.T) {
+// ticketFS is widgetFS with a frame document that carries the ticket switch.
+func ticketFS() fstest.MapFS {
 	fsys := widgetFS()
-	fsys["frame.html"] = &fstest.MapFile{Data: []byte(`<script data-ticket="{{.Ticket}}"></script>`)}
-	for _, on := range []bool{true, false} {
-		e := newEnvWidget(t, func(c *config.Config, _ *fakeStore) { c.WidgetVisitorTicket = on }, fsys)
-		if got := attr(t, getFrame(e, "").Body.String(), "data-ticket"); got != strconv.FormatBool(on) {
+	fsys["frame.html"] = &fstest.MapFile{Data: []byte(`<script data-ticket="{{if .Ticket}}1{{end}}"></script>`)}
+	return fsys
+}
+
+func TestFrameTicketSwitch(t *testing.T) {
+	for on, want := range map[bool]string{true: "1", false: ""} {
+		e := newEnvWidget(t, func(c *config.Config, _ *fakeStore) { c.WidgetVisitorTicket = on }, ticketFS())
+		if got := attr(t, getFrame(e, "").Body.String(), "data-ticket"); got != want {
 			t.Fatalf("switch %v: data-ticket %q", on, got)
 		}
 	}
@@ -145,6 +152,30 @@ func TestReportFingerprintIgnoresAddress(t *testing.T) {
 	}
 	if tm1 == tm2 {
 		t.Fatalf("thumbmark %q did not change with the address", tm1)
+	}
+}
+
+func TestReportFingerprintIgnoresClientIP(t *testing.T) {
+	e := newEnv(t, nil)
+	post := func(ip any) (fp any, thumbmark string) {
+		t.Helper()
+		ch, id := mintTestChallenge(t, e, "https://shop.example")
+		body := widgetBody(t, e, ch, id)
+		if ip != nil {
+			body["components"].(map[string]any)["ip"] = ip
+		}
+		out := postReport(t, e, body)
+		return out["fingerprint"], findReport(t, e, id).Thumbmark
+	}
+	// TestReportThumbmarkUnchanged pins both hashes of the report without one.
+	wantFP, wantTM := post(nil)
+	if wantFP == nil {
+		t.Fatal("no fingerprint")
+	}
+	for _, ip := range []any{"192.0.2.1", map[string]any{"address": "192.0.2.2"}} {
+		if fp, tm := post(ip); fp != wantFP || tm != wantTM {
+			t.Fatalf("ip %v: fingerprint %v want %v, thumbmark %q want %q", ip, fp, wantFP, tm, wantTM)
+		}
 	}
 }
 
@@ -226,10 +257,8 @@ func TestReportBindClaim(t *testing.T) {
 	ch, id = mintTestChallenge(t, e, "https://shop.example")
 	out = postReport(t, e, widgetBody(t, e, ch, id))
 	p := tokenPayload(t, out["token"])
-	for _, claim := range []string{"bind", "vid", "vsrc"} {
-		if v, ok := p[claim]; ok {
-			t.Fatalf("%s claim %v on an unbound, unresolved report", claim, v)
-		}
+	if v, ok := p["bind"]; ok {
+		t.Fatalf("bind claim %v on an unbound report", v)
 	}
 	if rep := findReport(t, e, id); rep.Bind != "" {
 		t.Fatalf("stored bind %q", rep.Bind)
@@ -362,6 +391,7 @@ func TestTokenTooLong(t *testing.T) {
 	if _, token := out["token"]; out["verdict"] != "pass" || token || out["fingerprint"] == nil {
 		t.Fatalf("outcome %v", out)
 	}
+	wantNoVisitor(t, out)
 	if !strings.Contains(e.logs.String(), widgettoken.ErrTokenTooLong.Error()) {
 		t.Fatalf("the failure is not logged: %s", e.logs.String())
 	}
