@@ -14,13 +14,17 @@ import (
 	"strings"
 )
 
-// Errors returned by Parse.
+// Errors returned by Sign and Parse.
 var (
 	ErrMalformed    = errors.New("widgettoken: malformed token")
 	ErrAlgorithm    = errors.New("widgettoken: unsupported algorithm")
 	ErrUnknownKid   = errors.New("widgettoken: unknown key id")
 	ErrBadSignature = errors.New("widgettoken: bad signature")
+	ErrTokenTooLong = errors.New("widgettoken: token too long")
 )
+
+// MaxTokenLen is the longest compact token Sign returns.
+const MaxTokenLen = 1280
 
 const (
 	algES256 = "ES256"
@@ -29,7 +33,10 @@ const (
 
 var enc = base64.RawURLEncoding
 
-// Claims is the token payload. Unknown fields are ignored when parsing.
+// Claims is the token payload. Unknown fields are ignored when parsing. The
+// device fields are optional: Fingerprint is the device hash, VisitorID the
+// frame visitor and VisitorSource how it was resolved, Bind the value the
+// host bound the challenge to.
 type Claims struct {
 	Issuer   string `json:"iss"`
 	Audience string `json:"aud"`
@@ -38,6 +45,11 @@ type Claims struct {
 	Expires  int64  `json:"exp"`
 	Hostname string `json:"hostname"`
 	Verdict  string `json:"verdict"`
+
+	Fingerprint   string `json:"fp,omitempty"`
+	VisitorID     string `json:"vid,omitempty"`
+	VisitorSource string `json:"vsrc,omitempty"`
+	Bind          string `json:"bind,omitempty"`
 }
 
 // header is the protected header; field order fixes the encoded form.
@@ -47,7 +59,8 @@ type header struct {
 	Typ string `json:"typ,omitempty"`
 }
 
-// Sign returns c as a compact ES256 JWS signed by priv with the given kid.
+// Sign returns c as a compact ES256 JWS signed by priv with the given kid, or
+// ErrTokenTooLong when the token would be longer than MaxTokenLen.
 func Sign(priv *ecdsa.PrivateKey, kid string, c Claims) (string, error) {
 	h, err := json.Marshal(header{Alg: algES256, Kid: kid, Typ: "JWT"})
 	if err != nil {
@@ -66,7 +79,11 @@ func Sign(priv *ecdsa.PrivateKey, kid string, c Claims) (string, error) {
 	sig := make([]byte, 2*coordLen)
 	r.FillBytes(sig[:coordLen])
 	s.FillBytes(sig[coordLen:])
-	return input + "." + enc.EncodeToString(sig), nil
+	tok := input + "." + enc.EncodeToString(sig)
+	if len(tok) > MaxTokenLen {
+		return "", ErrTokenTooLong
+	}
+	return tok, nil
 }
 
 // Parse verifies token against the key keyFor returns for its kid and returns

@@ -5,6 +5,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -164,5 +165,93 @@ func TestPublicJWK(t *testing.T) {
 	want := JWK{Kty: "EC", Crv: "P-256", Kid: "k", Use: "sig", Alg: "ES256", X: rfcX, Y: rfcY}
 	if j != want {
 		t.Fatalf("jwk = %+v, want %+v", j, want)
+	}
+}
+
+func TestClaimsDeviceRoundTrip(t *testing.T) {
+	priv := rfcKey(t)
+	in := Claims{Issuer: "https://nazr.example", Audience: "key", ID: "01H...", IssuedAt: 1, Expires: 301,
+		Hostname: "https://shop.example", Verdict: "pass", Fingerprint: "0123456789abcdef0123456789abcdef",
+		VisitorID: "01HXABCDEFGHJKMNPQRSTVWXYZ", VisitorSource: "fp", Bind: "abc"}
+	tok, err := Sign(priv, "k1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Parse(tok, only(&priv.PublicKey, "k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != in {
+		t.Fatalf("claims = %+v, want %+v", out, in)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b64(t, strings.Split(tok, ".")[1]), &m); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"fp": in.Fingerprint, "vid": in.VisitorID, "vsrc": in.VisitorSource, "bind": in.Bind} {
+		if m[k] != want {
+			t.Errorf("claim %s = %v, want %q", k, m[k], want)
+		}
+	}
+}
+
+func TestClaimsOldTokenStillParses(t *testing.T) {
+	priv := rfcKey(t)
+	in := Claims{Issuer: "https://nazr.example", Audience: "key", ID: "01H...", IssuedAt: 1, Expires: 301,
+		Hostname: "https://shop.example", Verdict: "pass"}
+	tok, err := Sign(priv, "k1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The claims as they were before the device fields.
+	want, err := json.Marshal(struct {
+		Issuer   string `json:"iss"`
+		Audience string `json:"aud"`
+		ID       string `json:"jti"`
+		IssuedAt int64  `json:"iat"`
+		Expires  int64  `json:"exp"`
+		Hostname string `json:"hostname"`
+		Verdict  string `json:"verdict"`
+	}{in.Issuer, in.Audience, in.ID, in.IssuedAt, in.Expires, in.Hostname, in.Verdict})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := b64(t, strings.Split(tok, ".")[1])
+	if string(payload) != string(want) {
+		t.Fatalf("payload = %s, want %s", payload, want)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"fp", "vid", "vsrc", "bind"} {
+		if _, has := m[k]; has {
+			t.Errorf("payload has a %s key: %s", k, payload)
+		}
+	}
+	out, err := Parse(tok, only(&priv.PublicKey, "k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != in || out.Fingerprint != "" || out.VisitorID != "" || out.VisitorSource != "" || out.Bind != "" {
+		t.Fatalf("claims = %+v, want %+v", out, in)
+	}
+}
+
+func TestSignTooLong(t *testing.T) {
+	priv := rfcKey(t)
+	if tok, err := Sign(priv, "k1", Claims{Issuer: strings.Repeat("i", 1400)}); !errors.Is(err, ErrTokenTooLong) || tok != "" {
+		t.Fatalf("got %q, %v, want %v", tok, err, ErrTokenTooLong)
+	}
+	tok, err := Sign(priv, strings.Repeat("k", 22), Claims{Issuer: strings.Repeat("i", 64),
+		Audience: "6f1c2a3b-0000-4000-8000-000000000001", ID: "01HXABCDEFGHJKMNPQRSTVWXYZ",
+		IssuedAt: 1_700_000_000, Expires: 1_700_000_300, Hostname: strings.Repeat("h", 64), Verdict: "pass",
+		Fingerprint: "0123456789abcdef0123456789abcdef", VisitorID: "01HXABCDEFGHJKMNPQRSTVWXYZ",
+		VisitorSource: "ticket", Bind: strings.Repeat("b", 128)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tok) > 1280 {
+		t.Fatalf("token is %d bytes, want at most 1280", len(tok))
 	}
 }

@@ -18,13 +18,16 @@ var (
 	ErrChallengeExpired    = errors.New("widgettoken: challenge expired")
 )
 
-// maxChallengeLen bounds the encoded challenge before anything is decoded.
-const maxChallengeLen = 768
+// MaxChallengeLen bounds the encoded challenge before anything is decoded.
+const MaxChallengeLen = 1024
+
+// maxBindLen is the longest value a host can bind a challenge to.
+const maxBindLen = 128
 
 // Challenge is the server-minted payload a browser must solve before it can
 // ask for a token. Field order fixes the encoded form. Key is the API key id
 // the challenge was minted for; challenges minted before the binding have
-// none.
+// none. Bind is the host's opaque value, copied into the token.
 type Challenge struct {
 	ID      string `json:"id"`
 	Expires int64  `json:"exp"`
@@ -33,6 +36,7 @@ type Challenge struct {
 	Origin  string `json:"origin"`
 	Key     string `json:"key,omitempty"`
 	Stage   string `json:"stage,omitempty"`
+	Bind    string `json:"bind,omitempty"`
 }
 
 // StageInteractive marks the second challenge minted for an id, solved after
@@ -60,9 +64,10 @@ func challengeMAC(secret []byte, payload string) []byte {
 
 // ParseChallenge verifies s and returns the challenge. secretFor is called
 // once, with the kid read from the payload; the MAC is checked before the
-// expiry. A challenge is expired when now is at or past Expires.
+// expiry. A challenge without an id is malformed; one is expired when now is
+// at or past Expires.
 func ParseChallenge(s string, secretFor func(kid string) ([]byte, bool), now time.Time) (Challenge, error) {
-	if len(s) > maxChallengeLen || strings.Count(s, ".") != 1 {
+	if len(s) > MaxChallengeLen || strings.Count(s, ".") != 1 {
 		return Challenge{}, ErrChallengeMalformed
 	}
 	payload, macPart, _ := strings.Cut(s, ".")
@@ -75,7 +80,7 @@ func ParseChallenge(s string, secretFor func(kid string) ([]byte, bool), now tim
 		return Challenge{}, ErrChallengeMalformed
 	}
 	var c Challenge
-	if err := json.Unmarshal(pb, &c); err != nil {
+	if err := json.Unmarshal(pb, &c); err != nil || c.ID == "" {
 		return Challenge{}, ErrChallengeMalformed
 	}
 	secret, ok := secretFor(c.Kid)
@@ -89,6 +94,23 @@ func ParseChallenge(s string, secretFor func(kid string) ([]byte, bool), now tim
 		return Challenge{}, ErrChallengeExpired
 	}
 	return c, nil
+}
+
+// ValidBind reports whether s can be bound to a challenge: 1 to 128 characters
+// of the URL unreserved set (A-Z a-z 0-9 . _ ~ -).
+func ValidBind(s string) bool {
+	if len(s) < 1 || len(s) > maxBindLen {
+		return false
+	}
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9',
+			c == '.', c == '_', c == '~', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // EmbeddingOrigin returns scheme://host[:port] of a Referer, or "" when it is
