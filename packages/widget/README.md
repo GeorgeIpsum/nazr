@@ -11,8 +11,8 @@ The loader mounts a hidden, cross-origin iframe inside a closed shadow root and 
 id, set asynchronously: `await window.__nazrWidget.ready` (it resolves with `{ nonce }`) before
 reading it. `data-nonce` is ignored with a console warning. The frame computes a thumbmark with
 `@nazr/thumbmark`, solves the proof-of-work in a worker and POSTs
-`{ challenge, pow, components, clientHash }` to `/widget/report` on the nazr origin; on a `pass`
-the server answers with a signed token.
+`{ challenge, pow, components, clientHash, ticket? }` to `/widget/report` on the nazr origin; on a
+`pass` the server answers with a signed token that names the device.
 
 When the script tag sits inside a `<form>`, the loader keeps a hidden input (name `nazr-token`, or
 `data-response-field-name`) in sync with the token. `data-callback`, `data-error-callback` and
@@ -55,6 +55,7 @@ resolves once. It never rejects, and it shares no state with other calls, the lo
 - `source: "fallback"`: the frame gave no fingerprint (blocked, timed out, `invalid` or a network
   error) and the optional `fallback` function supplied one. It is a different value from the
   frame's for the same device. Without a `fallback`, or when it fails, the result is `null`.
+- A bad `endpoint` or `apiKey`, or no `document`, resolves `null` without calling the `fallback`.
 
 Options:
 
@@ -102,7 +103,7 @@ Interactive step: when the report answers `inconclusive` with an `interactive` o
 frame URL carries `i=1` (the loader sets it when it has a visible container), the frame posts
 `nazr:interactive`, renders a 300×65 box with one "Verify you are human" button, solves the
 offer's harder proof-of-work while recording a trace summary of how the button was reached,
-then POSTs `{ challenge, pow, trace }` to `/widget/interact`. It relays `interactive` as
+then POSTs `{ challenge, pow, trace, ticket? }` to `/widget/interact`. It relays `interactive` as
 `nazr:token` and `interactive_failed` or `invalid` as `nazr:error` with that reason; anything
 else is `network`. Without `i=1` the offer is ignored and the frame sends `inconclusive`.
 
@@ -115,4 +116,4 @@ The frame stays silent when the `k` query parameter or `data-challenge` is missi
 
 ## Embedding and docs
 
-The embedding guide, including verifying the token, correlating the page call with `nonce` and what the server-side summary detects, is [docs/widget.md](../../docs/widget.md). A runnable host page is `apps/demo/widget-host.html`. The package is private. `apps/api` consumes `dist/`: its build step (`sync-widget`) copies `dist/` into the Go embed directory, and `NAZR_WIDGET_DIR` serves a directory from disk instead.
+The embedding guide, including the function-call API, the device identifiers, verifying the token, correlating the page call with `nonce` and what the server-side summary detects, is [docs/widget.md](../../docs/widget.md). Runnable host pages are `apps/demo/widget-host.html` (loader) and `apps/demo/device-proof.html` (`getDeviceProof`). The package is private. `apps/api` consumes `dist/`: its build step (`sync-widget`) copies `dist/` into the Go embed directory, and `NAZR_WIDGET_DIR` serves a directory from disk instead.

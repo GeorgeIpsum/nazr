@@ -25,11 +25,11 @@ Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the sa
 | `DELETE /admin/keys/{id}` | admin token | 204 | Revoke a key |
 | `POST /admin/keys/{id}/secret` | admin token | 200 | Replace a key's siteverify secret; the new one is returned once |
 | `GET /widget/v1/loader.js` | none | 200 | Widget loader script; only when the widget assets are present |
-| `GET /widget/v1/frame?k=` | key in `k` | 200 | Widget frame document with a fresh challenge; 403 for an unknown or revoked key, 503 `store_unavailable` when the key store is unreachable, 503 `signing_unavailable` when there is no signing key; only when the assets are present |
+| `GET /widget/v1/frame?k=&b=` | key in `k` | 200 | Widget frame document with a fresh challenge, bound to the optional value in `b`; 400 `bad_request` for an invalid `b` or query string, 403 for an unknown or revoked key, 503 `store_unavailable` when the key store is unreachable, 503 `signing_unavailable` when there is no signing key; only when the assets are present |
 | `GET /widget/v1/frame.<hash>.js` | none | 200 | Content-hashed frame bundle; only when the assets are present |
 | `GET /widget/v1/worker.<hash>.js` | none | 200 | Content-hashed proof-of-work worker bundle; only when the assets are present |
-| `POST /widget/report` | `x-api-key` | 200 | Verify the challenge and proof-of-work, store the frame's report, answer `{verdict, token?, interactive?}` |
-| `POST /widget/interact` | `x-api-key` | 200 | Verify the interactive-stage challenge and proof-of-work, score the interaction trace, answer `{verdict, token?}` |
+| `POST /widget/report` | `x-api-key` | 200 | Verify the challenge and proof-of-work, store the frame's report, answer `{verdict, token?, fingerprint?, visitor_id?, ticket?, interactive?}` |
+| `POST /widget/interact` | `x-api-key` | 200 | Verify the interactive-stage challenge and proof-of-work, score the interaction trace, answer `{verdict, token?, fingerprint?, visitor_id?, ticket?}` |
 | `GET /widget/v1/jwks.json` | none | 200 | Public signing keys (JWKS) |
 | `POST /widget/v1/siteverify` | key secret in the body | 200 | Verify and spend a widget token |
 | `GET /admin/keys/{id}/widget` | admin token | 200 | Widget correlation summary for a key |
@@ -204,20 +204,36 @@ The widget is a loader plus a hidden cross-origin frame that reports to nazr; th
 Sent by the frame, same-origin to nazr, with the key in `x-api-key`:
 
 ```json
-{ "challenge": "<payload.mac, 1-768 chars>", "pow": "<1-32 decimal digits>", "components": {}, "clientHash": "<1-64 hex, optional>" }
+{
+  "challenge": "<payload.mac, 1-1024 chars>",
+  "pow": "<1-32 decimal digits>",
+  "components": {},
+  "clientHash": "<1-64 hex, optional>",
+  "ticket": "<continuity ticket, optional>"
+}
 ```
 
 ```json
-{ "verdict": "pass", "token": "<compact ES256 JWS>" }
+{
+  "verdict": "pass",
+  "token": "<compact ES256 JWS>",
+  "fingerprint": "<32 lowercase hex>",
+  "visitor_id": "<ULID>",
+  "ticket": "<payload.mac>"
+}
 ```
 
-- `verdict` is `pass`, `inconclusive`, `pow_failed` or `invalid`. `token` is present only on `pass`. The meaning of each verdict is in [widget.md](widget.md#token-lifecycle).
+- `verdict` is `pass`, `inconclusive`, `pow_failed` or `invalid`. `token` is present only on `pass`, and absent there when nazr could not sign one. The meaning of each verdict is in [widget.md](widget.md#token-lifecycle).
+- `fingerprint` is the frame's device hash, present on every verdict except `invalid`. With a token it equals the `fp` claim; without one it is unsigned.
+- `visitor_id` is the frame visitor's id, present with a token when the visitor was resolved. It equals the `vid` claim.
+- `ticket` in the answer is a fresh continuity ticket, present with `visitor_id` unless `NAZR_WIDGET_VISITOR_TICKET` is `false`. The frame stores it and sends it back as `ticket` in later report and interact bodies. In a body, a ticket that is not a string, is over 512 bytes, fails its MAC, has expired or was issued under another API key is ignored, never an error. See [the continuity ticket](widget.md#the-continuity-ticket).
+- The body has no field for the bound value; a `bind` key in it is ignored.
 - `interactive` is optional and appears only on an `inconclusive` verdict: `{"challenge": "<payload.mac>", "bits": 22, "ttl_ms": 541000}`. `ttl_ms` is how many milliseconds the challenge has left by nazr's clock when the report is answered (never negative); the frame times the box out from it rather than comparing `exp` with its own clock. It is present when `NAZR_WIDGET_INTERACTIVE` is on and the classification is not a bot (a danger level above `NAZR_WIDGET_PASS_MAX_DANGER` alone qualifies). `challenge` is a second challenge for the same id with `stage: "interactive"`, at `NAZR_POW_BITS + NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` bits. Hosts that do not use the step ignore it.
 - Authentication, revocation, the per-key rate limit and the key touch work as for `/thumbmark`, so errors from those (403, 429) are returned as usual. Reports share the key's `rate_limit_per_minute` with `/thumbmark`.
 - The key's `allowed_origins` check is skipped on this route: the browser sends nazr's own origin, which is never in a key's list. Origin scoping is enforced on the frame document by `frame-ancestors` instead. `allowed_origins` itself is unchanged.
 - After authentication the answer is always `200` JSON. A malformed body, a challenge that fails its MAC, key or expiry check, a challenge minted for another API key, or an already reported challenge is `{"verdict":"invalid"}`, never a 400, so the widget cannot break the host page.
 - A challenge can be reported once. The report row is keyed by the challenge id, which is also its `nonce`, so the Phase 1 correlation with `/thumbmark` events carrying that nonce still applies.
-- The server adds its own components (`tls`, `h2`, `header`, `ip`) and stores a row with a server-computed `thumbmark`, filtered with the frame client's default stabilization (`private`, `iframe`). It is an analysis value; no visitor is created or touched.
+- The server adds its own components (`tls`, `h2`, `header`, `ip`) and stores a row with a server-computed `thumbmark`, filtered with the frame client's default stabilization (`private`, `iframe`). It is an analysis value; no page visitor is created or touched. The row also holds the device hash, computed with `private`, `iframe` and `vpn`, so it never includes the client address. A report that earns a token also resolves a frame visitor, which is separate from page visitors: see [widget.md](widget.md#device-identifiers).
 - When the database rejects the insert for any other reason, a would-be `pass` is answered `inconclusive` with no token.
 - Rows are pruned under `NAZR_EVENT_RETENTION`. The raw IP and the merged components are stored under `NAZR_STORE_IP` and `NAZR_STORE_COMPONENTS`.
 
@@ -227,21 +243,29 @@ Sent by the frame after the click-to-verify step, same-origin to nazr, with the 
 
 ```json
 {
-  "challenge": "<interactive challenge, 1-768 chars>",
+  "challenge": "<interactive challenge, 1-1024 chars>",
   "pow": "<1-32 decimal digits>",
   "trace": {
     "shown_ms": 640, "click_ms": 2480, "input": "pointer", "trusted": true,
     "moves": 14, "path_px": 212.5, "straightness": 0.71, "pointer_type": "mouse", "visible": true
-  }
+  },
+  "ticket": "<continuity ticket, optional>"
 }
 ```
 
 ```json
-{ "verdict": "interactive", "token": "<compact ES256 JWS>" }
+{
+  "verdict": "interactive",
+  "token": "<compact ES256 JWS>",
+  "fingerprint": "<32 lowercase hex>",
+  "visitor_id": "<ULID>",
+  "ticket": "<payload.mac>"
+}
 ```
 
 - `verdict` is `interactive` (with `token`), `interactive_failed` or `invalid`. Only `interactive` carries a token; its `verdict` claim is `interactive`.
-- Checks run in this order and the first failure answers `invalid`: authentication and rate limit as for the report; the body (challenge 1 to 768 characters, `pow` 1 to 32 digits, `trace` an object whose fields are inside the bounds below); the challenge's MAC, key and expiry, `stage` equal to `interactive`, and `key` (when present) equal to the authenticating key's id; the proof-of-work at the challenge's `bits`. Then the trace is scored: any non-advisory rule that fired is `interactive_failed`, otherwise `interactive`.
+- `fingerprint`, `visitor_id` and `ticket` follow the rules of the report's answer. `fingerprint` is the stored report's device hash, so it is also present on `interactive_failed`. The body's optional `ticket` is treated as in the report.
+- Checks run in this order and the first failure answers `invalid`: authentication and rate limit as for the report; the body (challenge 1 to 1024 characters, `pow` 1 to 32 digits, `trace` an object whose fields are inside the bounds below); the challenge's MAC, key and expiry, `stage` equal to `interactive`, and `key` (when present) equal to the authenticating key's id; the proof-of-work at the challenge's `bits`. Then the trace is scored: any non-advisory rule that fired is `interactive_failed`, otherwise `interactive`.
 - Trace bounds: `shown_ms` and `click_ms` 0 to 2^31; `moves` 0 to 200; `path_px` finite, 0 to 1,000,000; `straightness` finite, 0 to 1; `input` is `pointer` or `keyboard`; `pointer_type` is `mouse`, `touch`, `pen` or empty; strings at most 16 characters. Unknown trace keys are ignored.
 - The upgrade is a conditional update of the stored report, which must still be `inconclusive` with no token issued, so a challenge is redeemed once. A second call, a challenge for a report that never existed, or one already upgraded is `invalid`. A failed attempt is final for that challenge.
 - The rules and thresholds are in [signals.md](signals.md#interaction-rules). The stored report keeps the trace fields, the rules that fired and `elapsed_ms`.
@@ -249,7 +273,7 @@ Sent by the frame after the click-to-verify step, same-origin to nazr, with the 
 
 ### `GET /widget/v1/frame`
 
-Query: `k` is the API key. The former `n` parameter is ignored. An unknown, malformed, missing or revoked key gets `403` with an empty body. When the key store is unreachable the answer is `503` `store_unavailable` (JSON error, `Retry-After: 2`); with no signing key loaded it is `503` `signing_unavailable` (`Retry-After: 2`). Otherwise the response is HTML carrying a new challenge as `data-challenge` (with `data-pow-bits`, `data-origin` and `data-worker`) on the bundle's script tag, and:
+Query: `k` is the API key. `b` is the host's optional bound value, 1 to 128 characters matching `^[A-Za-z0-9._~-]{1,128}$`; it is signed into the challenge and becomes the token's `bind` claim. The former `n` parameter is ignored. An unknown, malformed, missing or revoked key gets `403` with an empty body. When the key store is unreachable the answer is `503` `store_unavailable` (JSON error, `Retry-After: 2`). With a valid key, a `b` that is empty, repeated or does not match, or a query string that does not parse, is `400` `bad_request`. The route sends no CORS headers, so a page script cannot read these statuses. With no signing key loaded the answer is `503` `signing_unavailable` (`Retry-After: 2`). Otherwise the response is HTML carrying a new challenge as `data-challenge` (with `data-pow-bits`, `data-origin`, `data-worker` and `data-ticket`, which is `1` when the frame may store a continuity ticket) on the bundle's script tag, and:
 
 ```http
 Content-Security-Policy: frame-ancestors <allowed_origins or *>; default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'
@@ -258,7 +282,7 @@ Cache-Control: no-store
 
 `frame-ancestors` lists the key's `allowed_origins` entry by entry (wildcard hosts such as `https://*.example.com` are valid syntax), or `*` when the key has no list or contains `*`. There is no `X-Frame-Options`, which has no allow-all value.
 
-The challenge is `<payload>.<mac>`, both base64url without padding. The payload is JSON `{"id","exp","bits","kid","origin","key"}` plus an optional `stage`: a ULID, a Unix expiry 10 minutes out, the proof-of-work difficulty, the signing key id, the embedding origin from the `Referer` and the id of the API key in `k`. `stage` is absent on the frame's first challenge and `interactive` on the second one, which keeps the same id, `exp`, `kid`, `origin` and `key`. The report and interact routes answer `invalid` when `key` differs from the authenticating key; a challenge without `key` (minted before it was added) is accepted for its 10-minute window. The MAC is HMAC-SHA256 over the encoded payload under the signing key's secret.
+The challenge is `<payload>.<mac>`, both base64url without padding. The payload is JSON `{"id","exp","bits","kid","origin","key"}` plus an optional `stage` and `bind`: a ULID, a Unix expiry 10 minutes out, the proof-of-work difficulty, the signing key id, the embedding origin from the `Referer`, the id of the API key in `k` and, as `bind`, the value of `b` (absent without one). `stage` is absent on the frame's first challenge and `interactive` on the second one, which keeps the same id, `exp`, `kid`, `origin`, `key` and `bind`. A challenge is at most 1024 bytes. The report and interact routes answer `invalid` when `key` differs from the authenticating key; a challenge without `key` (minted before it was added) is accepted for its 10-minute window. The MAC is HMAC-SHA256 over the encoded payload under the signing key's secret.
 
 ### `GET /widget/v1/jwks.json`
 
@@ -271,10 +295,24 @@ Public, with the global CORS headers and `Cache-Control: public, max-age=3600`. 
 Tokens are compact ES256 JWS with header `{"alg":"ES256","kid":"<kid>","typ":"JWT"}` and payload:
 
 ```json
-{ "iss": "https://nazr.example.com", "aud": "<api key id>", "jti": "<challenge id>", "iat": 1790000000, "exp": 1790000300, "hostname": "https://example.com", "verdict": "pass" }
+{
+  "iss": "https://nazr.example.com", "aud": "<api key id>", "jti": "<challenge id>",
+  "iat": 1790000000, "exp": 1790000300, "hostname": "https://example.com", "verdict": "pass",
+  "fp": "5f0c8e1b7a3d49260e9b4c7d1a2f8365", "vid": "01M5K2T7Q4C8W3N6R9V0X1Y2ZB", "vsrc": "ticket",
+  "bind": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg"
+}
 ```
 
-`verdict` is `pass`, or `interactive` for a token earned through `POST /widget/interact`.
+`verdict` is `pass`, or `interactive` for a token earned through `POST /widget/interact`. `fp`, `vid`, `vsrc` and `bind` are optional:
+
+| Claim | Format | Present |
+|---|---|---|
+| `fp` | `^[0-9a-f]{32}$`, the frame's device hash | In every new token |
+| `vid` | `^[0-9A-HJKMNP-TV-Z]{26}$`, the frame visitor id | When the visitor was resolved |
+| `vsrc` | `ticket`, `fp` or `new`: how `vid` was found | With `vid` |
+| `bind` | `^[A-Za-z0-9._~-]{1,128}$`, the frame URL's `b` | When the host supplied one |
+
+A token is at most 1280 bytes. nazr does not issue a longer one: the answer then has its verdict without a token. What the identifiers mean is in [widget.md](widget.md#device-identifiers).
 
 ### `POST /widget/v1/siteverify`
 
@@ -292,14 +330,23 @@ Called by the host's backend. No `x-api-key` and no CORS; the key's verify secre
   "challenge_ts": "2026-10-30T12:00:00Z",
   "hostname": "https://example.com",
   "verdict": "pass",
-  "correlation": { "matched": true, "ip_match": true, "ja4_match": true, "ua_match": true },
+  "correlation": {
+    "matched": true, "ip_match": true, "ja4_match": true, "ua_match": true,
+    "page_thumbmark": "d23387a19642f11a9c62d69b1474241a",
+    "page_visitor_id": "01M5J6QG9ZRXG7KFE55GTVZ6J3"
+  },
   "classification": { "tor": false, "vpn": false, "bot": false, "datacenter": false, "private_relay": false, "danger_level": 0 },
   "signals": {},
+  "fingerprint": "5f0c8e1b7a3d49260e9b4c7d1a2f8365",
+  "visitor_id": "01M5K2T7Q4C8W3N6R9V0X1Y2ZB",
+  "visitor_source": "ticket",
+  "bind": "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg",
   "error_codes": []
 }
 ```
 
-- On success all fields are present, except `correlation`, which is absent when nazr could not compute it after spending the token. `hostname` is `""` when nazr did not observe the embedding origin, and `signals` is `{}` when empty. `challenge_ts` is the issue time in RFC 3339 UTC. `correlation.ip_match`, `ja4_match` and `ua_match` are `null` when `matched` is false or the comparison is unknown (for example no JA4 on either side).
+- On success all fields are present, except `correlation`, which is absent when nazr could not compute it after spending the token, and the device fields below. `hostname` is `""` when nazr did not observe the embedding origin, and `signals` is `{}` when empty. `challenge_ts` is the issue time in RFC 3339 UTC. `correlation.ip_match`, `ja4_match` and `ua_match` are `null` when `matched` is false or the comparison is unknown (for example no JA4 on either side). `correlation.page_thumbmark` and `page_visitor_id` are the matched `/thumbmark` event's identifiers, present only when `matched` is true.
+- `fingerprint`, `visitor_id`, `visitor_source` and `bind` are read from the stored report and normally equal the token's `fp`, `vid`, `vsrc` and `bind`. Each is absent when the report has none: `visitor_id` and `visitor_source` when no visitor was resolved, `bind` when the host supplied none. They describe the frame, never the page: see [widget.md](widget.md#when-the-page-and-the-frame-differ).
 - `verdict` is `pass` or `interactive`. For a token earned through the interactive step the response also carries `interaction`, an object with `input`, `pointer_type`, `trusted`, `moves`, `path_px`, `straightness`, `elapsed_ms` and `signals` (only the interaction rules that fired, `{}` when none did; a passing token can carry `{"straight_path": true}`, which is advisory). It is absent for a `pass` token and for failures, and present with `remoteip-mismatch`.
 - A failure is `{"success": false, "error_codes": ["<code>"]}` with no other field, except `remoteip-mismatch`, which keeps every field of the success response and sets `success` to false. The token is spent in that case too.
 
