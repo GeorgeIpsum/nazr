@@ -14,9 +14,13 @@ import (
 // issueWidgetToken completes out, a passing outcome whose report ch.ID is
 // stored: it resolves the frame visitor of out.Fingerprint, signs the token
 // and, when there is one, names the visitor and adds a fresh ticket. ticket is
-// the one the client sent, if any.
+// the one the client sent, if any. Without an active signing key no token can
+// be issued, so no visitor is resolved.
 func (s *server) issueWidgetToken(r *http.Request, keyID string, ch widgettoken.Challenge, now time.Time, ticket string, out widgetOutcome) widgetOutcome {
-	v := s.resolveWidgetVisitor(r.Context(), keyID, ch.ID, out.Fingerprint, ticket, now)
+	var v store.WidgetVisitor
+	if _, ok := s.Signing.Active(now); ok {
+		v = s.resolveWidgetVisitor(r.Context(), keyID, ch.ID, out.Fingerprint, ticket, now)
+	}
 	out.Token = s.signWidgetToken(r, keyID, ch, now, out.Verdict,
 		tokenSubject{Fingerprint: out.Fingerprint, VisitorID: v.ID, VisitorSource: v.Source})
 	if out.Token != "" {

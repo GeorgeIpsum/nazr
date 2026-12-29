@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"nazr/api/internal/config"
 	"nazr/api/internal/store"
@@ -188,6 +189,25 @@ func TestReportVisitorStoreError(t *testing.T) {
 		if !strings.Contains(e.logs.String(), "resolve widget visitor failed") {
 			t.Fatalf("%v is not logged: %s", err, e.logs.String())
 		}
+	}
+}
+
+// TestReportNoActiveSigningKey reports on a challenge whose key cannot
+// sign yet: no token can be issued, so no visitor is resolved.
+func TestReportNoActiveSigningKey(t *testing.T) {
+	pending := testSigningKey
+	pending.ActivatesAt = testNow.Add(time.Minute)
+	e := newEnvFull(t, nil, nil, nil, widgettoken.NewStaticKeyring(pending), &syncBuffer{})
+	out, _ := reportWith(t, e, nil)
+	if _, token := out["token"]; out["verdict"] != "pass" || token || out["fingerprint"] == nil {
+		t.Fatalf("outcome %v", out)
+	}
+	wantNoVisitor(t, out)
+	if len(e.store.visitorCalls) != 0 {
+		t.Fatalf("visitor calls %+v", e.store.visitorCalls)
+	}
+	if !strings.Contains(e.logs.String(), "no active widget signing key") {
+		t.Fatalf("the failure is not logged: %s", e.logs.String())
 	}
 }
 

@@ -538,3 +538,84 @@ func TestSiteverifyInteractive(t *testing.T) {
 		}
 	})
 }
+
+// deviceFields maps each device field of a siteverify body to its token claim.
+var deviceFields = map[string]string{"fingerprint": "fp", "visitor_id": "vid", "visitor_source": "vsrc", "bind": "bind"}
+
+func TestSiteverifyDeviceFields(t *testing.T) {
+	e := newSiteverifyEnv(t, nil, nil)
+	// The first report creates the visitor and the second finds it by hash.
+	for _, tc := range []struct{ name, bind, source, remoteIP string }{
+		{"success", "session-1", "new", ""},
+		{"remoteip-mismatch", "session-2", "fp", "198.51.100.7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch, id := mintBoundChallenge(e.env, svHostname, tc.bind)
+			out := postReport(t, e.env, widgetBody(t, e.env, ch, id))
+			wantVisitor(t, out, tc.source)
+			claims := tokenPayload(t, out["token"])
+			if claims["bind"] != tc.bind {
+				t.Fatalf("claims %v", claims)
+			}
+			status, got := e.verify(t, map[string]string{"secret": e.secret, "token": out["token"].(string), "remoteip": tc.remoteIP})
+			if status != 200 || got["success"] != (tc.remoteIP == "") {
+				t.Fatalf("status %d body %v", status, got)
+			}
+			if tc.remoteIP != "" && !reflect.DeepEqual(got["error_codes"], []any{"remoteip-mismatch"}) {
+				t.Fatalf("error codes %v", got["error_codes"])
+			}
+			for field, claim := range deviceFields {
+				if got[field] == nil || got[field] != claims[claim] {
+					t.Fatalf("%s %v, %s claim %v", field, got[field], claim, claims[claim])
+				}
+			}
+		})
+	}
+}
+
+// TestSiteverifyOldToken verifies a token and report from before the device
+// identifiers.
+func TestSiteverifyOldToken(t *testing.T) {
+	e := newSiteverifyEnv(t, nil, nil)
+	id := e.seedReport(&svIP, "")
+	tok := svToken(t, testSigningKey, keyID, id)
+	if claims := tokenPayload(t, tok); len(claims) != 7 {
+		t.Fatalf("claims %v, want only the seven old ones", claims)
+	}
+	status, got := e.verify(t, map[string]string{"secret": e.secret, "token": tok})
+	if status != 200 || got["success"] != true {
+		t.Fatalf("status %d body %v", status, got)
+	}
+	for field := range deviceFields {
+		if v, ok := got[field]; ok {
+			t.Fatalf("%s %v in %v", field, v, got)
+		}
+	}
+}
+
+func TestSiteverifyCorrelationPage(t *testing.T) {
+	e := newSiteverifyEnv(t, nil, nil)
+	correlation := func(c store.WidgetCorrelation) map[string]any {
+		t.Helper()
+		e.store.correlation = c
+		status, got := e.verify(t, map[string]string{"secret": e.secret,
+			"token": svToken(t, testSigningKey, keyID, e.seedReport(&svIP, ""))})
+		corr, ok := got["correlation"].(map[string]any)
+		if status != 200 || !ok || corr["matched"] != c.Matched {
+			t.Fatalf("status %d body %v", status, got)
+		}
+		return corr
+	}
+
+	corr := correlation(store.WidgetCorrelation{Matched: true, PageThumbmark: "page-thumbmark", PageVisitorID: visID})
+	if corr["page_thumbmark"] != "page-thumbmark" || corr["page_visitor_id"] != visID {
+		t.Fatalf("correlation %v", corr)
+	}
+
+	corr = correlation(store.WidgetCorrelation{})
+	for _, field := range []string{"page_thumbmark", "page_visitor_id"} {
+		if v, ok := corr[field]; ok {
+			t.Fatalf("%s %v without a match", field, v)
+		}
+	}
+}

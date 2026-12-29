@@ -42,7 +42,8 @@ var secretFormat = regexp.MustCompile(`^nzs_[a-z2-7]{52}$`)
 // siteverifyResponse is the verification result for a spent token: success,
 // or remoteip-mismatch, which keeps the rest so the host can decide. hostname
 // and signals are always present; correlation is absent when it could not be
-// computed.
+// computed. The device fields equal the token's fp, vid, vsrc and bind claims
+// and are absent when the report has none.
 type siteverifyResponse struct {
 	Success        bool                `json:"success"`
 	ChallengeTS    string              `json:"challenge_ts,omitempty"`
@@ -52,6 +53,10 @@ type siteverifyResponse struct {
 	Classification *classificationInfo `json:"classification,omitempty"`
 	Signals        map[string]bool     `json:"signals"`
 	Interaction    *interactionJSON    `json:"interaction,omitempty"`
+	Fingerprint    string              `json:"fingerprint,omitempty"`
+	VisitorID      string              `json:"visitor_id,omitempty"`
+	VisitorSource  string              `json:"visitor_source,omitempty"`
+	Bind           string              `json:"bind,omitempty"`
 	ErrorCodes     []string            `json:"error_codes"`
 }
 
@@ -75,11 +80,14 @@ type siteverifyFailureResponse struct {
 }
 
 // correlationJSON is the report's Phase 1 correlation; a nil match is unknown.
+// The page fields are the matched event's identifiers, absent without a match.
 type correlationJSON struct {
-	Matched  bool  `json:"matched"`
-	IPMatch  *bool `json:"ip_match"`
-	JA4Match *bool `json:"ja4_match"`
-	UAMatch  *bool `json:"ua_match"`
+	Matched       bool   `json:"matched"`
+	IPMatch       *bool  `json:"ip_match"`
+	JA4Match      *bool  `json:"ja4_match"`
+	UAMatch       *bool  `json:"ua_match"`
+	PageThumbmark string `json:"page_thumbmark,omitempty"`
+	PageVisitorID string `json:"page_visitor_id,omitempty"`
 }
 
 func siteverifyFailure(code string) siteverifyFailureResponse {
@@ -162,6 +170,7 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := siteverifyResponse{Success: true, Hostname: row.Hostname, Verdict: row.Verdict,
+		Fingerprint: row.DeviceHash, VisitorID: row.VisitorID, VisitorSource: row.VisitorSource, Bind: row.Bind,
 		Signals: map[string]bool{}, ErrorCodes: []string{}}
 	if row.TokenIssuedAt != nil {
 		out.ChallengeTS = row.TokenIssuedAt.UTC().Format(time.RFC3339)
@@ -197,7 +206,8 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.Logger.Error("server: siteverify correlation failed", "err", err, "request_id", rid)
 	} else {
-		out.Correlation = &correlationJSON{Matched: corr.Matched, IPMatch: corr.IPMatch, JA4Match: corr.JA4Match, UAMatch: corr.UAMatch}
+		out.Correlation = &correlationJSON{Matched: corr.Matched, IPMatch: corr.IPMatch, JA4Match: corr.JA4Match, UAMatch: corr.UAMatch,
+			PageThumbmark: corr.PageThumbmark, PageVisitorID: corr.PageVisitorID}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
