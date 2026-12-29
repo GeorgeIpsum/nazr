@@ -108,9 +108,9 @@ func newUnmigrated(t *testing.T) *Store {
 func newID() string { return ulid.Make().String() }
 
 // latestMigration is the highest migration in migrations/ (initial schema plus
-// the widget, widget-challenge, widget-interaction and signing-activation
-// migrations).
-const latestMigration = 5
+// the widget, widget-challenge, widget-interaction, signing-activation and
+// device-proof migrations).
+const latestMigration = 6
 
 func TestVisitorCountIncrement(t *testing.T) {
 	s := newStore(t)
@@ -170,6 +170,8 @@ func TestMigrateSchema(t *testing.T) {
 		{"signing_keys", "kid"}, {"signing_keys", "private_key_pem"}, {"signing_keys", "public_jwk"},
 		{"signing_keys", "hmac_secret"}, {"signing_keys", "created_at"}, {"signing_keys", "retired_at"},
 		{"signing_keys", "activates_at"},
+		{"widget_reports", "device_hash"}, {"widget_reports", "visitor_id"}, {"widget_reports", "visitor_source"},
+		{"widget_reports", "bind"}, {"widget_visitors", "token_count"}, {"widget_visitor_hashes", "device_hash"},
 	} {
 		var n int
 		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`, c[0], c[1]).Scan(&n); err != nil || n != 1 {
@@ -418,11 +420,11 @@ func TestInsertEventAndPrune(t *testing.T) {
 	if err := s.InsertClientLog(ctx, nil, []byte(`{"m":"y"}`)); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.Prune(ctx, now.Add(-24*time.Hour), now.Add(-24*time.Hour), 1)
+	n, err := s.Prune(ctx, now.Add(-24*time.Hour), now.Add(-24*time.Hour), time.Time{}, 1)
 	if err != nil || n != 2 {
 		t.Fatalf("prune: %d %v", n, err)
 	}
-	n, err = s.Prune(ctx, now.Add(time.Minute), now.Add(time.Minute), 10)
+	n, err = s.Prune(ctx, now.Add(time.Minute), now.Add(time.Minute), time.Time{}, 10)
 	if err != nil || n != 3 { // 1 event + 2 logs
 		t.Fatalf("prune2: %d %v", n, err)
 	}

@@ -45,7 +45,7 @@ func TestInsertWidgetReportAndPrune(t *testing.T) {
 		Scan(&nullIP, &nullComps); err != nil || !nullIP || !nullComps {
 		t.Fatalf("expected NULL ip/components: %v %v %v", nullIP, nullComps, err)
 	}
-	n, err := s.Prune(ctx, now.Add(-60*time.Hour), time.Time{}, 10)
+	n, err := s.Prune(ctx, now.Add(-60*time.Hour), time.Time{}, time.Time{}, 10)
 	if err != nil || n != 1 {
 		t.Fatalf("prune: %d %v", n, err)
 	}
@@ -421,5 +421,89 @@ func TestUpgradeWidgetReportRejectsInvalidUpgrade(t *testing.T) {
 	}
 	if verdict != "inconclusive" || interaction != nil || issued != nil {
 		t.Fatalf("row touched: %s %s %v", verdict, interaction, issued)
+	}
+}
+
+func TestWidgetReportDeviceColumns(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k, _ := s.CreateKey(ctx, NewKey{Hash: "a", Prefix: "aaaaaaaa"})
+	now := time.Now().UTC()
+
+	set := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "n", Verdict: "pass", DeviceHash: "d1", Bind: "b1", CreatedAt: now})
+	got, err := s.MarkWidgetVerified(ctx, k.ID, set.ID)
+	if err != nil || got.DeviceHash != "d1" || got.Bind != "b1" || got.VisitorID != "" || got.VisitorSource != "" {
+		t.Fatalf("set: %+v %v", got, err)
+	}
+
+	visitorID := newID()
+	all := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "n", Verdict: "pass", DeviceHash: "d2",
+		VisitorID: visitorID, VisitorSource: "fp", Bind: "b2", CreatedAt: now})
+	got, err = s.MarkWidgetVerified(ctx, k.ID, all.ID)
+	if err != nil || got.DeviceHash != "d2" || got.VisitorID != visitorID || got.VisitorSource != "fp" || got.Bind != "b2" {
+		t.Fatalf("all four: %+v %v", got, err)
+	}
+
+	empty := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "n", Verdict: "pass", CreatedAt: now})
+	got, err = s.MarkWidgetVerified(ctx, k.ID, empty.ID)
+	if err != nil || got.DeviceHash != "" || got.VisitorID != "" || got.VisitorSource != "" || got.Bind != "" {
+		t.Fatalf("empty: %+v %v", got, err)
+	}
+	var nulls int
+	if err := s.pool.QueryRow(ctx, `SELECT num_nulls(device_hash, visitor_id, visitor_source, bind)
+		FROM widget_reports WHERE id = $1`, empty.ID).Scan(&nulls); err != nil || nulls != 4 {
+		t.Fatalf("null columns = %d, want 4 (%v)", nulls, err)
+	}
+}
+
+// A report written before migration 00006 has NULL in the new columns and
+// must still upgrade and verify.
+func TestWidgetReportPreMigrationRow(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k, _ := s.CreateKey(ctx, NewKey{Hash: "a", Prefix: "aaaaaaaa"})
+	now := time.Now().UTC().Truncate(time.Second)
+	id := newID()
+	if _, err := s.pool.Exec(ctx, `INSERT INTO widget_reports (id, api_key_id, nonce, thumbmark, client_hash, ip, ip_hash,
+		   ja4, h2fp, user_agent, components, created_at, hostname, pow_ok, verdict, classification,
+		   signals, token_issued_at, verified_at, replay_count, interaction)
+		 VALUES ($1, $2::uuid, 'n', 'tm', 'ch', NULL, 'iph', 'j', 'h2', 'ua', NULL, $3, 'host.example', true,
+		   'inconclusive', NULL, NULL, NULL, NULL, 0, NULL)`, id, k.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string, r WidgetReport, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if r.ID != id || r.DeviceHash != "" || r.VisitorID != "" || r.VisitorSource != "" || r.Bind != "" {
+			t.Fatalf("%s: %+v", step, r)
+		}
+	}
+	r, err := s.UpgradeWidgetReport(ctx, k.ID, id, "interactive", json.RawMessage(`{}`), &now)
+	check("upgrade", r, err)
+	r, err = s.MarkWidgetVerified(ctx, k.ID, id)
+	check("verify", r, err)
+}
+
+func TestWidgetCorrelationPageIdentifiers(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k, _ := s.CreateKey(ctx, NewKey{Hash: "a", Prefix: "aaaaaaaa"})
+	now := time.Now().UTC().Truncate(time.Second)
+	visitorID := newID()
+	r := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "n1", Thumbmark: "frame-tm", CreatedAt: now})
+	if err := s.InsertEvent(ctx, Event{ID: newID(), APIKeyID: k.ID, VisitorID: visitorID, Thumbmark: "page-tm",
+		Nonce: "n1", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.WidgetReportCorrelation(ctx, k.ID, r.ID, time.Minute)
+	if err != nil || !got.Matched || got.PageThumbmark != "page-tm" || got.PageVisitorID != visitorID {
+		t.Fatalf("matched: %+v %v", got, err)
+	}
+	alone := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "n2", CreatedAt: now})
+	got, err = s.WidgetReportCorrelation(ctx, k.ID, alone.ID, time.Minute)
+	if err != nil || got.Matched || got.PageThumbmark != "" || got.PageVisitorID != "" {
+		t.Fatalf("no event: %+v %v", got, err)
 	}
 }

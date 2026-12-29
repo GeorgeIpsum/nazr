@@ -315,7 +315,8 @@ func shutdown(servers []*http.Server, logger *slog.Logger) {
 
 // retention prunes old events (and client logs when LogRetention is set)
 // hourly. A zero retention disables that table: Prune with a zero cutoff
-// deletes nothing.
+// deletes nothing. Frame visitors are pruned once they are past the visitor
+// match window.
 func retention(ctx context.Context, st *store.Store, cfg config.Config, logger *slog.Logger) {
 	prune := func() {
 		now := time.Now()
@@ -326,7 +327,7 @@ func retention(ctx context.Context, st *store.Store, cfg config.Config, logger *
 		if cfg.LogRetention > 0 {
 			logs = now.Add(-cfg.LogRetention)
 		}
-		n, err := st.Prune(ctx, events, logs, pruneBatch)
+		n, err := st.Prune(ctx, events, logs, now.Add(-cfg.VisitorMatchWindow), pruneBatch)
 		if err != nil && ctx.Err() == nil {
 			logger.Error("retention prune failed", "err", err)
 		} else if n > 0 {

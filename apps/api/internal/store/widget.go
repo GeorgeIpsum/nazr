@@ -37,10 +37,15 @@ type WidgetReport struct {
 	TokenIssuedAt, VerifiedAt                  *time.Time
 	ReplayCount                                int
 	Interaction                                json.RawMessage
+	// DeviceHash is the report's hash without the client address; VisitorID
+	// and VisitorSource are set by ResolveWidgetVisitor; Bind is the host's
+	// bound value. Each is stored as NULL when empty.
+	DeviceHash, VisitorID, VisitorSource, Bind string
 }
 
 const widgetReportCols = `id, api_key_id::text, nonce, thumbmark, client_hash, ip, ip_hash, ja4, h2fp, user_agent,
-	components, created_at, hostname, pow_ok, verdict, classification, signals, token_issued_at, verified_at, replay_count, interaction`
+	components, created_at, hostname, pow_ok, verdict, classification, signals, token_issued_at, verified_at, replay_count, interaction,
+	COALESCE(device_hash,''), COALESCE(visitor_id,''), COALESCE(visitor_source,''), COALESCE(bind,'')`
 
 // InsertWidgetReport stores a widget report.
 func (s *Store) InsertWidgetReport(ctx context.Context, r WidgetReport) error {
@@ -51,12 +56,15 @@ func (s *Store) InsertWidgetReport(ctx context.Context, r WidgetReport) error {
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO widget_reports (id, api_key_id, nonce, thumbmark, client_hash, ip, ip_hash,
 		   ja4, h2fp, user_agent, components, created_at, hostname, pow_ok, verdict, classification,
-		   signals, token_issued_at, verified_at, replay_count, interaction)
-		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+		   signals, token_issued_at, verified_at, replay_count, interaction,
+		   device_hash, visitor_id, visitor_source, bind)
+		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
+		   NULLIF($22, ''), NULLIF($23, ''), NULLIF($24, ''), NULLIF($25, ''))`,
 		r.ID, r.APIKeyID, r.Nonce, r.Thumbmark, r.ClientHash, ip, r.IPHash,
 		r.JA4, r.H2FP, r.UserAgent, nullJSON(r.Components), r.CreatedAt,
 		r.Hostname, r.PowOK, r.Verdict, nullJSON(r.Classification), nullJSON(r.Signals),
-		r.TokenIssuedAt, r.VerifiedAt, r.ReplayCount, nullJSON(r.Interaction))
+		r.TokenIssuedAt, r.VerifiedAt, r.ReplayCount, nullJSON(r.Interaction),
+		r.DeviceHash, r.VisitorID, r.VisitorSource, r.Bind)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return ErrDuplicateReport
@@ -68,7 +76,8 @@ func scanWidgetReport(row pgx.Row) (WidgetReport, error) {
 	var r WidgetReport
 	err := row.Scan(&r.ID, &r.APIKeyID, &r.Nonce, &r.Thumbmark, &r.ClientHash, &r.IP, &r.IPHash, &r.JA4, &r.H2FP,
 		&r.UserAgent, &r.Components, &r.CreatedAt, &r.Hostname, &r.PowOK, &r.Verdict, &r.Classification,
-		&r.Signals, &r.TokenIssuedAt, &r.VerifiedAt, &r.ReplayCount, &r.Interaction)
+		&r.Signals, &r.TokenIssuedAt, &r.VerifiedAt, &r.ReplayCount, &r.Interaction,
+		&r.DeviceHash, &r.VisitorID, &r.VisitorSource, &r.Bind)
 	return r, err
 }
 
@@ -129,10 +138,12 @@ func (s *Store) MarkWidgetVerified(ctx context.Context, keyID, id string) (Widge
 
 // WidgetCorrelation is how one report lines up with the /thumbmark event of
 // the same key and nonce. Each *Match is nil when unmatched or, for JA4, when
-// either side is empty.
+// either side is empty. PageThumbmark and PageVisitorID are the event's
+// thumbmark and visitor id, empty when unmatched.
 type WidgetCorrelation struct {
-	Matched                    bool
-	IPMatch, JA4Match, UAMatch *bool
+	Matched                      bool
+	IPMatch, JA4Match, UAMatch   *bool
+	PageThumbmark, PageVisitorID string
 }
 
 // WidgetReportCorrelation compares one report with the most recent event of
@@ -149,16 +160,17 @@ func (s *Store) WidgetReportCorrelation(ctx context.Context, keyID, id string, w
 		`SELECT e.id IS NOT NULL,
 		   r.ip_hash = e.ip_hash,
 		   CASE WHEN r.ja4 = '' OR e.ja4 = '' THEN NULL ELSE r.ja4 = e.ja4 END,
-		   r.user_agent = e.user_agent
+		   r.user_agent = e.user_agent,
+		   COALESCE(e.thumbmark, ''), COALESCE(e.visitor_id, '')
 		 FROM widget_reports r
 		 LEFT JOIN LATERAL (
-		   SELECT id, ip_hash, ja4, user_agent FROM events e
+		   SELECT id, ip_hash, ja4, user_agent, thumbmark, visitor_id FROM events e
 		   WHERE e.api_key_id = r.api_key_id AND e.nonce = r.nonce
 		     AND e.created_at BETWEEN r.created_at - $3::interval AND r.created_at + $3::interval
 		   ORDER BY e.created_at DESC, e.id DESC LIMIT 1
 		 ) e ON true
 		 WHERE r.id = $1 AND r.api_key_id = $2::uuid`,
-		id, keyID, window).Scan(&matched, &ip, &ja4, &ua)
+		id, keyID, window).Scan(&matched, &ip, &ja4, &ua, &out.PageThumbmark, &out.PageVisitorID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrNotFound
 	}
