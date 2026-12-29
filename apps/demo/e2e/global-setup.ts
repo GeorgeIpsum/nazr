@@ -47,7 +47,7 @@ async function stop(child: ChildProcess | undefined): Promise<void> {
 async function waitReady(url: string, child: ChildProcess): Promise<void> {
   const deadline = Date.now() + 60_000;
   for (;;) {
-    if (child.exitCode !== null) throw new Error("API process exited during startup");
+    if (child.exitCode !== null) throw new Error(`API process exited during startup (${url})`);
     try {
       // Ignore the self-signed certificate for the readiness probe only. Not execFileSync:
       // the fake edge runs in this process and could not answer while it blocks.
@@ -63,7 +63,7 @@ async function waitReady(url: string, child: ChildProcess): Promise<void> {
     } catch {
       // not up yet
     }
-    if (Date.now() > deadline) throw new Error("API did not become ready in 60s");
+    if (Date.now() > deadline) throw new Error(`API did not become ready in 60s (${url})`);
     await new Promise((r) => setTimeout(r, 500));
   }
 }
@@ -207,6 +207,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       NAZR_TRUSTED_PROXIES: "127.0.0.1/32",
     };
     execFileSync("mkdir", ["-p", proxiedEnv.NAZR_DATA_DIR]);
+    // A leftover process here would answer the readiness probe in place of the new one.
+    if (await portInUse(8444)) {
+      throw new Error("something already listens on 8444; the proxied API needs that port");
+    }
     proxiedApi = spawn(bin, ["serve"], {
       env: proxiedEnv,
       stdio: ["ignore", "inherit", "inherit"],

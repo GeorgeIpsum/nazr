@@ -20,6 +20,8 @@ test("proxied mode behind an edge: server thumbmark equals the in-page hash", as
   expect(first.components.h2).toBeUndefined();
   // header.order is the viewer's order as the edge reported it: lowercase, no edge-added names.
   const order = (first.components.header as { order?: string[] }).order ?? [];
+  // Only a trusted edge report names host: Go keeps it out of the headers the sorted fallback uses.
+  expect(order[0]).toBe("host");
   expect(order).toContain("user-agent");
   expect(order).toEqual(order.map((n) => n.toLowerCase()));
   expect(order.filter((n) => n.startsWith("cloudfront-") || n === "x-origin-verify")).toEqual([]);
@@ -35,7 +37,7 @@ test("proxied mode behind an edge: server thumbmark equals the in-page hash", as
 test("proxied mode behind an edge: stock upstream ThumbmarkJS 1.12.0 works", async ({ page }) => {
   const q = new URLSearchParams({ key: apiKey(), endpoint: proxiedEndpoint() });
   const apiResponse = page.waitForResponse(
-    (r) => r.url().endsWith("/thumbmark") && r.request().method() === "POST",
+    (r) => r.url() === `${proxiedEndpoint()}/thumbmark` && r.request().method() === "POST",
   );
   await page.goto(`/e2e/stock-client.html?${q}`);
   await page.waitForFunction(
