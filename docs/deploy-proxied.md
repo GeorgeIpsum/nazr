@@ -15,6 +15,17 @@ In this guide the viewer is the browser, the edge is the CDN, and the origin is 
 - whether every header that nazr fingerprints arrives unmodified;
 - which header names CloudFront adds to an origin request. Its documentation confirms `X-Amz-Cf-Id`. It does not say whether CloudFront adds `Via`. The preset strips both.
 
+## Cutover order
+
+The edge must send the secret before nazr asks for it. If nazr starts first, every request is untrusted until the edge catches up: no widget token is issued, and thumbmarks are computed without the edge's headers. Work in this order:
+
+1. Create [the origin request policy](#the-origin-request-policy) and attach it.
+2. Add [the custom header with the secret](#the-origin-secret) at the edge, and wait until the change has reached every edge location.
+3. Start nazr with [its settings](#nazrs-settings).
+4. Run the checks of [the first hour](#the-first-hour).
+
+If nazr already serves traffic behind this edge, the secret header's name can appear in `header.order`, and so change thumbmarks, between steps 2 and 3. In proxied mode nazr removes the name once `NAZR_PROXY_SECRET_HEADER` is set.
+
 ## What is lost
 
 nazr never sees the viewer's TLS handshake or its HTTP/2 frames. These are absent:
@@ -37,6 +48,8 @@ NAZR_PROXY_SECRET=<secret>
 NAZR_TRUSTED_PROXIES=192.0.2.0/25,192.0.2.128/25
 NAZR_WIDGET_ISSUER=https://nazr.example.com
 ```
+
+The block holds only the settings that proxied mode needs. The rest of nazr's configuration is still required, for example `NAZR_DATABASE_URL`; see [configuration.md](configuration.md).
 
 | Variable | Why |
 |---|---|
@@ -187,7 +200,8 @@ If the edge switches before nazr knows the new value, every request becomes untr
 Make the origin reachable only through the edge:
 
 - Let the balancer accept connections only from the CDN's origin-facing addresses. For CloudFront, AWS maintains a managed prefix list you can use in a security group. Other CloudFront customers use the same addresses, so this does not replace the secret.
-- Let nazr's port accept connections only from the balancer.
+- Let nazr's port accept connections only from the balancer, and from the private callers of the next point.
+- Give private backends and operators that call nazr directly, for `siteverify` or the admin routes, an allow rule of their own to nazr's port. The two rules above block them otherwise. Without such a rule they must call through the edge.
 
 nazr does not refuse a request that fails the edge check. It serves it as untrusted:
 
@@ -196,7 +210,7 @@ nazr does not refuse a request that fails the edge check. It serves it as untrus
 - The event or widget report it creates is stored with `edge_trusted = false`, so you can exclude the row.
 - It never earns a [widget token](widget.md#token-lifecycle) and is never offered the interactive step. A report is `inconclusive` at best.
 
-Some callers arrive this way by design and keep working: the balancer's health checks, backends that call `siteverify` without passing the edge, and admin calls on the private network.
+Some callers arrive this way by design and keep working: the balancer's health checks, backends that call `siteverify` without passing the edge, and admin calls on the private network. The last two need the allow rule above.
 
 ## Viewer-sent edge header names
 
@@ -229,7 +243,7 @@ Do not attach a function to nazr's paths that adds, removes or rewrites request 
 
 - **The JA4 is not in the thumbmark.** Under the preset nazr stores the edge's JA4 on the event and the widget report and uses it for classification, but the response has no `tls` component. A browser that resumes a TLS session can send a different handshake, so the edge's JA4 is not assumed to be one value per browser.
 - **`correlation.ja4_match` is unreliable.** The widget report and the `/thumbmark` call can carry different JA4 values for one browser. Do not reject a visit in [siteverify](widget.md#siteverify) because it is `false`. The `ja4_mismatch` count of the admin summary is affected in the same way.
-- **`ua_tls_mismatch` needs `NAZR_JA4DB_URL`.** nazr learns JA4 values from beacons and asks for one only when a request has no JA4. An edge that always sends one leaves that table empty, so the signal fires only with the external database configured. See [signals.md](signals.md#ua_tls_mismatch-and-the-ja4-corpus).
+- **`ua_tls_mismatch` needs `NAZR_JA4DB_URL`.** nazr learns JA4 values from beacons and asks for one only when a request has no JA4. Behind an edge that always sends one, trusted requests are not asked, so little reaches that table, and what does can come from callers that go around the edge. Rely on the external database for the signal. See [signals.md](signals.md#ua_tls_mismatch-and-the-ja4-corpus).
 
 ## Continuity
 
@@ -261,7 +275,9 @@ The settings that decide `header.order` change thumbmarks too: `NAZR_HEADER_ORDE
 
 ## The first hour
 
-First send one `/thumbmark` request through the edge. In its response, `info.ip_address.ip_address` is your own address, `components.header.order` lists your browser's headers in lowercase, and under the preset `components` has no `tls`.
+First send one `/thumbmark` request through the edge. In its response, `info.ip_address.ip_address` is your own address, `components.header.order` lists your browser's headers in lowercase and in the order the browser sent them, and under the preset `components` has no `tls`.
+
+An alphabetical `header.order` is not a pass. It is the sorted fallback. On a trusted request it usually means that the order or count header is missing, or that the two disagree. `nazr_edge_header_order_total{source="edge"}` rises by one for each request whose reported order was used.
 
 Then watch the counters. They are on the metrics listener, `127.0.0.1:9090` by default:
 
@@ -301,6 +317,8 @@ WHERE created_at > now() - interval '1 hour' GROUP BY edge_trusted;
 
 ```text
 NAZR_TLS_MODE=proxied
+NAZR_LISTEN_ADDR=:8080
+NAZR_HTTP_ADDR=off
 NAZR_PROXY_SECRET_HEADER=x-origin-verify
 NAZR_PROXY_SECRET=<secret>
 NAZR_TRUSTED_PROXIES=192.0.2.0/24
@@ -310,6 +328,8 @@ NAZR_HEADER_ORDER_HEADER=x-header-order
 NAZR_PROXY_STRIP_HEADERS=x-forwarded-*,via,x-ja4,x-client-addr,x-header-order
 NAZR_PROXY_HASH_TLS=false
 ```
+
+As above, these are the proxied-mode settings only, and `NAZR_DATABASE_URL` and the rest are still required. Without `NAZR_LISTEN_ADDR` nazr listens on `:443`, where it speaks plain HTTP in this mode.
 
 - **Set only what the edge supplies.** `NAZR_JA4_HEADER` has the default `x-ja4`, so set it to `off` when the edge sends no JA4. The accepted form of each value is in [protocol.md](protocol.md#connection-modes-and-fingerprint-capture). The edge must replace or remove any header of these names that a viewer sends.
 - **List the names the edge adds in `NAZR_PROXY_STRIP_HEADERS`, every configured edge input header included.** Without a preset nazr does not strip them by itself. The sorted fallback order, and so the thumbmark, would then depend on which of them arrived. Only the secret header's name is always stripped.
@@ -321,6 +341,8 @@ NAZR_PROXY_HASH_TLS=false
 ### Try it locally
 
 `deploy/compose/compose.proxied.yml` is a local stand-in for trying the settings, with `curl` in the role of the edge. It starts only with `NAZR_PROXY_SECRET` set. It publishes plain HTTP on port 8080 on all interfaces, so the origin is directly reachable and the secret crosses the hop unencrypted. If you put a real edge in front of it, restrict port 8080 to that edge.
+
+Run this from the repository root. It needs `openssl` and `jq`:
 
 ```bash
 export NAZR_PROXY_SECRET=$(openssl rand -hex 32) NAZR_CLIENT_ADDR_HEADER=x-client-addr
@@ -334,8 +356,22 @@ post() {
     -H 'x-client-addr: 198.51.100.10:46532' "$@" \
     --data-binary @apps/api/testdata/requests/stock-client-body.json | jq .info.ip_address.ip_address
 }
-post -H "x-origin-verify: $NAZR_PROXY_SECRET"   # trusted: "198.51.100.10"
-post                                            # untrusted: the socket peer
+post -H "x-origin-verify: $NAZR_PROXY_SECRET"
+post
+```
+
+The first `post` carries the secret, so it is trusted and prints the supplied address, `"198.51.100.10"`. The second does not. It is untrusted and prints the socket peer, usually the address of the Docker network's gateway.
+
+Remove the stack and its data in the same shell:
+
+```bash
+dc down -v
+```
+
+`down` reads the override too, so it also needs `NAZR_PROXY_SECRET` set. In another shell leave the override out, which removes the same stack:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml down -v
 ```
 
 The override takes `NAZR_PROXY_SECRET`, `NAZR_PROXY_SECRET_HEADER` (default `x-origin-verify`) and `NAZR_CLIENT_ADDR_HEADER` from the environment or from `deploy/compose/.env`. The other proxied-mode variables, `NAZR_PROXY_PRESET` among them, reach nazr only from `deploy/compose/.env`. The rest of the stack is described in [deploy-compose.md](deploy-compose.md).

@@ -683,7 +683,7 @@ It detects:
 
 - a `/thumbmark` call carrying a nonce with no widget report within the window (the iframe was blocked or never ran, or the caller never loaded the page), shown as `events_unmatched`;
 - a widget report with no page call carrying the same nonce (a stock client, a cached call, or a forged report), shown as `unmatched`;
-- a page call routed through a different IP or TLS stack than the frame (replay of a captured body from a script, or a proxied page call), shown as `ip_mismatch`, `ja4_mismatch` or `ua_mismatch`.
+- a page call routed through a different IP or TLS stack than the frame (replay of a captured body from a script, or a proxied page call), shown as `ip_mismatch`, `ja4_mismatch` or `ua_mismatch`. Behind an edge that terminates TLS, `ja4_mismatch` also counts real browsers; see [what changes for the signals](deploy-proxied.md#what-changes-for-the-signals).
 
 It does not detect in-page JavaScript tampering that spoofs navigator, screen or WebGL values: that page call still shares the browser's IP, JA4 and UA with the frame. Detecting that needs a comparison of components that must be equal across the two contexts, and that subset is not yet known (the iframe legitimately differs on `clientrects`, viewport-sized values, `permissions` and blocked third-party storage). nazr stores the frame's components so the stable subset can be measured on real traffic.
 

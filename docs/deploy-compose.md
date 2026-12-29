@@ -29,7 +29,7 @@ docker compose -f deploy/compose/docker-compose.yml exec -T api /nazr keys creat
 
 It prints the API key, then the key's siteverify secret (for [widget](widget.md) tokens), then an `id  prefix  label` line. Only the first line is the API key; both secrets are shown once. The API creates its widget signing key on first start.
 
-To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. What is left running then is the proxied stack of the third pass, on port 8080, not the default one; `docker compose -f deploy/compose/docker-compose.yml up -d` restores the normal stack. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `/metrics` shows `nazr_edge_requests_total` with `trusted="true"` and `trusted="false"`. That is 29 checks in all. The script also fails if `permission denied` appears in the API logs.
+To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. After a complete run, what is left running is the proxied stack of the third pass, on port 8080, not the default one; a run that failed earlier leaves the stack of the pass it failed in. `docker compose -f deploy/compose/docker-compose.yml up -d` restores the normal stack. The Redis container of the second pass stays up after that; `docker compose -f deploy/compose/docker-compose.yml --profile redis rm -sf redis` removes it. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `nazr_edge_requests_total` on `/metrics` counts trusted requests and rises for `trusted="false"` with the second. That is 29 checks in all. The script also fails if `permission denied` appears in the API logs.
 
 ## Profiles
 
@@ -78,11 +78,13 @@ To use a real certificate:
 The endpoint is `https://localhost`. The demo (`apps/demo`, a Vite app) calls it from the browser:
 
 ```bash
-pnpm install && pnpm --filter @nazr/thumbmark build    # the demo imports the built client
+pnpm install && pnpm --filter @nazr/thumbmark build
 KEY=$(docker compose -f deploy/compose/docker-compose.yml exec -T api /nazr keys create --label demo | head -1)
-echo "$KEY"                      # first line only (the key); printed once, paste it into the demo
-pnpm --filter @nazr/demo dev     # http://localhost:5173
+echo "$KEY"
+pnpm --filter @nazr/demo dev
 ```
+
+The first command builds the client that the demo imports. `echo` prints the key, which is shown only once: paste it into the demo. The demo runs on `http://localhost:5173`.
 
 1. Visit `https://localhost/healthz` once and accept the self-signed certificate; otherwise the browser blocks the demo's cross-origin requests.
 2. Open the demo, keep the endpoint `https://localhost`, paste the key and press Run. A wrong key or disallowed origin shows a red "Unauthorized" panel.
