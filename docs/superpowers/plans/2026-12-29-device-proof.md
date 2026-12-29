@@ -508,7 +508,7 @@ Add or change, each as its own section or table row, with the spec's exact value
 - [ ] **Step 3: `packages/widget/README.md` and `CLAUDE.md`**: the README gains the module, its build output in `lib/` and the new message fields. In `CLAUDE.md`, the sentence describing `packages/widget` gains the function-call module and the device claims, and the "Deliberate stability choices" list gains one item: the frame's device hash is the report hashed with `private`, `iframe` and `vpn`, stored beside the thumbmark and never replacing it.
 - [ ] **Step 4: Check**
 
-Run: `grep -n -i 'JA4H\|JA4T' docs/widget.md docs/protocol.md packages/widget/README.md; git diff --stat`
+Run: `grep -n -i 'JA4[A-Z]' docs/widget.md docs/protocol.md packages/widget/README.md; git diff --stat`
 Expected: no new match; only the four files changed. Read the rendered Markdown once for broken anchors: every `](#…)` link added resolves to a heading in the same file.
 
 - [ ] **Step 5: Commit** `git add docs/widget.md docs/protocol.md packages/widget/README.md CLAUDE.md && git commit -m "docs(docs): device proof in the widget guide and protocol"`

@@ -2545,7 +2545,7 @@ pnpm --filter @nazr/api build
 pnpm --filter @nazr/demo test:e2e
 ```
 
-Expected: the whole suite passes: `hash-agreement`, `hash-agreement-proxied` (two tests), `preflight-stability`, `stock-client`, `widget`.
+Expected: the whole suite passes: `device-proof`, `device-proof-webdriver`, `hash-agreement`, `hash-agreement-proxied` (two tests), `preflight-stability`, `stock-client`, `widget`.
 
 - [ ] **Step 5: Compose smoke, with the proxied pass**
 

@@ -66,7 +66,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md).
 
 | Variable | Type | Default | Meaning |
 |---|---|---|---|
-| `NAZR_VISITOR_MATCH_WINDOW` | duration | `720h` | How far back a thumbmark can be matched to an existing visitor. It is also how long a widget frame visitor and its continuity ticket are kept: frame visitors not seen within it are pruned |
+| `NAZR_VISITOR_MATCH_WINDOW` | duration | `720h` | How far back a thumbmark can be matched to an existing visitor. It is also how long a widget frame visitor and its continuity ticket are kept: frame visitors not seen within it are pruned. `0` does not keep them forever: tickets are expired when issued, in practice every token gets a new frame visitor, and each hourly prune deletes all frame visitors |
 | `NAZR_STORE_IP` | `raw`, `hash` | `raw` | Store the client IP as is, or only its salted hash (events and widget reports) |
 | `NAZR_IP_HASH_SALT` | string, secret | empty | Salt for `ip_identifier` (and stored hashes). Set it to a random value; changing it changes every identifier |
 | `NAZR_STORE_COMPONENTS` | bool | `false` | Persist the full merged components with each event and each widget report |
@@ -160,6 +160,6 @@ nazr lists refresh            # force-fetch all IP lists and print a table
 nazr version
 ```
 
-`signing rotate` takes effect after about an hour (62 minutes: the JWKS cache time plus two reload periods): the new key is published in the JWKS at once, so consumers fetch it during that time, while the old key keeps signing until then and stays valid for verification for the 24 h grace after. Rotation is not a compromise response, since the old key keeps signing for the publish window; for a compromised key, delete its row from `signing_keys` and restart (replicas reload within a minute and tokens it signed become invalid at once).
+`signing rotate` takes effect after about an hour (62 minutes: the JWKS cache time plus two reload periods): the new key is published in the JWKS at once, so consumers fetch it during that time, while the old key keeps signing until then and stays valid for verification for the 24 h grace after. Rotation is not a compromise response, since the old key keeps signing for the publish window; for a compromised key, delete its row from `signing_keys` and restart (replicas reload within a minute and siteverify then refuses the tokens it signed). A backend that verifies offline accepts those tokens until its cached JWKS expires, up to an hour, so it should drop its cache; see [the trust boundary](widget.md#trust-boundary-and-deployment).
 
 `keys create` prints three lines: the API key, the siteverify secret and an `id  prefix  label` line. Only the first line is the API key, so scripts take it with `head -1`. Both secrets are shown once.

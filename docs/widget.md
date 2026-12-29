@@ -264,6 +264,7 @@ The token carries two identifiers, both computed by nazr from the frame's own re
 - The browser version. The user agent string is hashed, so expect a change on a browser update.
 - The operating system, the graphics driver or the hardware, when the change alters a collected component.
 - The browser's TLS or HTTP/2 fingerprint.
+- The time zone, the browser language, accessibility settings (contrast, reduced motion, inverted or forced colours), or an attached pointing device or display that changes what the browser reports.
 - nazr's own configuration, when it alters what the server observes, such as `NAZR_TLS_MODE`.
 
 nazr has no measured change rate for `fp`. It never includes the client address, so a new network or a VPN does not change it by itself.
