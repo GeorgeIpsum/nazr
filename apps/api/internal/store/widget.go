@@ -41,6 +41,10 @@ type WidgetReport struct {
 	// and VisitorSource are set by ResolveWidgetVisitor; Bind is the host's
 	// bound value. Each is stored as NULL when empty.
 	DeviceHash, VisitorID, VisitorSource, Bind string
+	// EdgeTrusted (nil stores NULL) and ClientPort (0 stores NULL) are written
+	// on insert only; reports read back from the store leave them unset.
+	EdgeTrusted *bool
+	ClientPort  int
 }
 
 const widgetReportCols = `id, api_key_id::text, nonce, thumbmark, client_hash, ip, ip_hash, ja4, h2fp, user_agent,
@@ -49,22 +53,28 @@ const widgetReportCols = `id, api_key_id::text, nonce, thumbmark, client_hash, i
 
 // InsertWidgetReport stores a widget report.
 func (s *Store) InsertWidgetReport(ctx context.Context, r WidgetReport) error {
-	var ip any
+	var ip, edgeTrusted, clientPort any
 	if r.IP != nil {
 		ip = *r.IP
+	}
+	if r.EdgeTrusted != nil {
+		edgeTrusted = *r.EdgeTrusted
+	}
+	if r.ClientPort != 0 {
+		clientPort = r.ClientPort
 	}
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO widget_reports (id, api_key_id, nonce, thumbmark, client_hash, ip, ip_hash,
 		   ja4, h2fp, user_agent, components, created_at, hostname, pow_ok, verdict, classification,
 		   signals, token_issued_at, verified_at, replay_count, interaction,
-		   device_hash, visitor_id, visitor_source, bind)
+		   device_hash, visitor_id, visitor_source, bind, edge_trusted, client_port)
 		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-		   NULLIF($22, ''), NULLIF($23, ''), NULLIF($24, ''), NULLIF($25, ''))`,
+		   NULLIF($22, ''), NULLIF($23, ''), NULLIF($24, ''), NULLIF($25, ''), $26, $27)`,
 		r.ID, r.APIKeyID, r.Nonce, r.Thumbmark, r.ClientHash, ip, r.IPHash,
 		r.JA4, r.H2FP, r.UserAgent, nullJSON(r.Components), r.CreatedAt,
 		r.Hostname, r.PowOK, r.Verdict, nullJSON(r.Classification), nullJSON(r.Signals),
 		r.TokenIssuedAt, r.VerifiedAt, r.ReplayCount, nullJSON(r.Interaction),
-		r.DeviceHash, r.VisitorID, r.VisitorSource, r.Bind)
+		r.DeviceHash, r.VisitorID, r.VisitorSource, r.Bind, edgeTrusted, clientPort)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return ErrDuplicateReport
@@ -87,7 +97,8 @@ func scanWidgetReport(row pgx.Row) (WidgetReport, error) {
 // interactive with a non-nil issuedAt, and interactive_failed with a nil
 // one; anything else returns ErrInvalidUpgrade before touching the database.
 // It succeeds once per report; any other state, an unknown report or another
-// key returns ErrNotFound.
+// key returns ErrNotFound. So does a report from a request that failed the
+// edge check (edge_trusted is false): it is never upgraded.
 func (s *Store) UpgradeWidgetReport(ctx context.Context, keyID, id, verdict string, interaction json.RawMessage, issuedAt *time.Time) (WidgetReport, error) {
 	if !(verdict == "interactive" && issuedAt != nil) && !(verdict == "interactive_failed" && issuedAt == nil) {
 		return WidgetReport{}, ErrInvalidUpgrade
@@ -98,6 +109,7 @@ func (s *Store) UpgradeWidgetReport(ctx context.Context, keyID, id, verdict stri
 	r, err := scanWidgetReport(s.pool.QueryRow(ctx,
 		`UPDATE widget_reports SET verdict = $3, interaction = $4, token_issued_at = $5
 		 WHERE id = $1 AND api_key_id = $2::uuid AND verdict = 'inconclusive' AND token_issued_at IS NULL
+		   AND edge_trusted IS NOT FALSE
 		 RETURNING `+widgetReportCols, id, keyID, verdict, nullJSON(interaction), issuedAt))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WidgetReport{}, ErrNotFound

@@ -507,3 +507,45 @@ func TestWidgetCorrelationPageIdentifiers(t *testing.T) {
 		t.Fatalf("no event: %+v %v", got, err)
 	}
 }
+
+func TestEdgeColumnsOnWidgetReports(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k, _ := s.CreateKey(ctx, NewKey{Hash: "ew", Prefix: "ewewewew"})
+	now := time.Now().UTC().Truncate(time.Second)
+	yes, no := true, false
+	trace := json.RawMessage(`{"input": "pointer"}`)
+	a := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "a", Verdict: "inconclusive", EdgeTrusted: &yes, ClientPort: 46532, CreatedAt: now})
+	b := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "b", Verdict: "inconclusive", EdgeTrusted: &no, CreatedAt: now})
+	c := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "c", Verdict: "pass", TokenIssuedAt: &now, CreatedAt: now})
+
+	var trusted bool
+	var port int
+	if err := s.pool.QueryRow(ctx, `SELECT edge_trusted, client_port FROM widget_reports WHERE id=$1`, a.ID).Scan(&trusted, &port); err != nil || !trusted || port != 46532 {
+		t.Fatalf("round trip: %v %d %v", trusted, port, err)
+	}
+	var isNull bool
+	if err := s.pool.QueryRow(ctx, `SELECT edge_trusted IS NULL AND client_port IS NULL FROM widget_reports WHERE id=$1`, c.ID).Scan(&isNull); err != nil || !isNull {
+		t.Fatalf("expected NULLs: %v %v", isNull, err)
+	}
+	// A report stored as untrusted can never be upgraded, in either direction.
+	for _, v := range []string{"interactive_failed", "interactive"} {
+		at := &now
+		if v == "interactive_failed" {
+			at = nil
+		}
+		if _, err := s.UpgradeWidgetReport(ctx, k.ID, b.ID, v, trace, at); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("untrusted report upgraded to %s: %v", v, err)
+		}
+	}
+	// Reports inserted with the new columns still scan through RETURNING.
+	if got, err := s.UpgradeWidgetReport(ctx, k.ID, a.ID, "interactive", trace, &now); err != nil || got.ID != a.ID || got.Verdict != "interactive" {
+		t.Fatalf("trusted upgrade: %+v %v", got, err)
+	}
+	if got, err := s.MarkWidgetVerified(ctx, k.ID, a.ID); err != nil || got.ID != a.ID {
+		t.Fatalf("verify upgraded: %+v %v", got, err)
+	}
+	if got, err := s.MarkWidgetVerified(ctx, k.ID, c.ID); err != nil || got.ID != c.ID {
+		t.Fatalf("verify pass: %+v %v", got, err)
+	}
+}

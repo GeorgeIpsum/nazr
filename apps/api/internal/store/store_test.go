@@ -108,9 +108,9 @@ func newUnmigrated(t *testing.T) *Store {
 func newID() string { return ulid.Make().String() }
 
 // latestMigration is the highest migration in migrations/ (initial schema plus
-// the widget, widget-challenge, widget-interaction, signing-activation and
-// device-proof migrations).
-const latestMigration = 6
+// the widget, widget-challenge, widget-interaction, signing-activation,
+// device-proof and edge migrations).
+const latestMigration = 7
 
 func TestVisitorCountIncrement(t *testing.T) {
 	s := newStore(t)
@@ -172,6 +172,8 @@ func TestMigrateSchema(t *testing.T) {
 		{"signing_keys", "activates_at"},
 		{"widget_reports", "device_hash"}, {"widget_reports", "visitor_id"}, {"widget_reports", "visitor_source"},
 		{"widget_reports", "bind"}, {"widget_visitors", "token_count"}, {"widget_visitor_hashes", "device_hash"},
+		{"events", "edge_trusted"}, {"events", "client_port"}, {"events", "edge_tls"},
+		{"widget_reports", "edge_trusted"}, {"widget_reports", "client_port"},
 	} {
 		var n int
 		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`, c[0], c[1]).Scan(&n); err != nil || n != 1 {
@@ -544,6 +546,33 @@ func TestInsertEventCanvasProbeCohort(t *testing.T) {
 	}
 	var isNull bool
 	if err := s.pool.QueryRow(ctx, `SELECT canvas_probe IS NULL AND cohort IS NULL FROM events WHERE id=$1`, withoutID).Scan(&isNull); err != nil || !isNull {
+		t.Fatalf("expected NULLs: %v %v", isNull, err)
+	}
+}
+
+func TestEdgeColumnsOnEvents(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	k, _ := s.CreateKey(ctx, NewKey{Hash: "ed", Prefix: "edededed"})
+	now := time.Now().UTC()
+	no := false
+	set, unset := newID(), newID()
+	if err := s.InsertEvent(ctx, Event{ID: set, APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm", IPHash: "iph",
+		EdgeTrusted: &no, ClientPort: 46532, EdgeTLS: "TLSv1.3:TLS_AES_128_GCM_SHA256:sessionResumed", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertEvent(ctx, Event{ID: unset, APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm", IPHash: "iph", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	var trusted bool
+	var port int
+	var edgeTLS string
+	if err := s.pool.QueryRow(ctx, `SELECT edge_trusted, client_port, edge_tls FROM events WHERE id=$1`, set).Scan(&trusted, &port, &edgeTLS); err != nil ||
+		trusted || port != 46532 || edgeTLS != "TLSv1.3:TLS_AES_128_GCM_SHA256:sessionResumed" {
+		t.Fatalf("round trip: %v %d %q %v", trusted, port, edgeTLS, err)
+	}
+	var isNull bool
+	if err := s.pool.QueryRow(ctx, `SELECT edge_trusted IS NULL AND client_port IS NULL AND edge_tls IS NULL FROM events WHERE id=$1`, unset).Scan(&isNull); err != nil || !isNull {
 		t.Fatalf("expected NULLs: %v %v", isNull, err)
 	}
 }

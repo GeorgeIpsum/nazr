@@ -16,6 +16,9 @@ type Event struct {
 	JA3Hash                                        string // "" stores NULL
 	CanvasProbe, Cohort                            string // "" stores NULL
 	Nonce                                          string // "" stores NULL
+	EdgeTrusted                                    *bool  // nil stores NULL
+	ClientPort                                     int    // 0 stores NULL
+	EdgeTLS                                        string // "" stores NULL
 	Classification, Signals, Components, Metadata  json.RawMessage
 	CreatedAt                                      time.Time
 }
@@ -30,7 +33,7 @@ func nullJSON(m json.RawMessage) any {
 
 // InsertEvent stores an event.
 func (s *Store) InsertEvent(ctx context.Context, e Event) error {
-	var ip, ja3, probe, cohort, nonce any
+	var ip, ja3, probe, cohort, nonce, edgeTrusted, clientPort, edgeTLS any
 	if e.IP != nil {
 		ip = *e.IP
 	}
@@ -46,14 +49,26 @@ func (s *Store) InsertEvent(ctx context.Context, e Event) error {
 	if e.Nonce != "" {
 		nonce = e.Nonce
 	}
+	if e.EdgeTrusted != nil {
+		edgeTrusted = *e.EdgeTrusted
+	}
+	if e.ClientPort != 0 {
+		clientPort = e.ClientPort
+	}
+	if e.EdgeTLS != "" {
+		edgeTLS = e.EdgeTLS
+	}
 	_, err := s.pool.Exec(ctx,
 		`INSERT INTO events (id, api_key_id, visitor_id, thumbmark, client_hash, ip, ip_hash,
-		   ja4, h2fp, user_agent, path, classification, signals, components, metadata, created_at, ja3_hash, canvas_probe, cohort, nonce)
-		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+		   ja4, h2fp, user_agent, path, classification, signals, components, metadata, created_at, ja3_hash, canvas_probe, cohort, nonce,
+		   edge_trusted, client_port, edge_tls)
+		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+		   $21, $22, $23)`,
 		e.ID, e.APIKeyID, e.VisitorID, e.Thumbmark, e.ClientHash, ip, e.IPHash,
 		e.JA4, e.H2FP, e.UserAgent, e.Path,
 		nullJSON(e.Classification), nullJSON(e.Signals), nullJSON(e.Components), nullJSON(e.Metadata),
-		e.CreatedAt, ja3, probe, cohort, nonce)
+		e.CreatedAt, ja3, probe, cohort, nonce,
+		edgeTrusted, clientPort, edgeTLS)
 	return err
 }
 
