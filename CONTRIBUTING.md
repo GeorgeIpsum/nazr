@@ -29,7 +29,7 @@ pnpm build
 - Go tests start Postgres in Docker or use `NAZR_TEST_DATABASE_URL`. Without either, the store tests skip silently unless `NAZR_TEST_REQUIRE_DB=1` (CI sets it).
 - Demo e2e needs Postgres and refuses to run when something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It builds `apps/api/bin/nazr` only when missing, so rebuild with `pnpm --filter @nazr/api build` after Go changes. It also needs `pnpm build --filter=@nazr/widget` first.
 - Client e2e needs a fresh `pnpm --filter @nazr/thumbmark build`. CI runs only `e2e/obfuscated-umd.spec.ts`, because the other specs call a live third-party API.
-- Compose smoke test: `pnpm smoke:compose` does not start the stack. Build the widget (`pnpm build --filter=@nazr/widget`, `pnpm --filter @nazr/api sync-widget`), start the stack with `docker compose -f deploy/compose/docker-compose.yml up -d --build`, then run `pnpm smoke:compose` (needs `curl` and `jq`). It runs 21 checks and then runs `down -v`, which deletes the stack's volumes, unless `KEEP=1` is set.
+- Compose smoke test: `pnpm smoke:compose` does not start the stack. Build the widget (`pnpm build --filter=@nazr/widget`, `pnpm --filter @nazr/api sync-widget`), start the stack with `docker compose -f deploy/compose/docker-compose.yml up -d --build`, then run `pnpm smoke:compose` (needs `curl` and `jq`). It runs 29 checks and then runs `down -v`, which deletes the stack's volumes, unless `KEEP=1` is set.
 
 ## Fixtures
 

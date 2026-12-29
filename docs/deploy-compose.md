@@ -29,7 +29,7 @@ docker compose -f deploy/compose/docker-compose.yml exec -T api /nazr keys creat
 
 It prints the API key, then the key's siteverify secret (for [widget](widget.md) tokens), then an `id  prefix  label` line. Only the first line is the API key; both secrets are shown once. The API creates its widget signing key on first start.
 
-To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`, 21 checks in all), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. It also fails if `permission denied` appears in the API logs.
+To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `/metrics` shows `nazr_edge_requests_total` with `trusted="true"` and `trusted="false"`. That is 29 checks in all. The script also fails if `permission denied` appears in the API logs.
 
 ## Profiles
 
@@ -61,6 +61,13 @@ To use a real certificate:
   ```
 
   Plain mode captures no JA4 or HTTP/2 fingerprints.
+- Or run behind an edge that terminates TLS and reports what it saw in headers. `compose.proxied.yml` switches to `NAZR_TLS_MODE=proxied` on port 8080:
+
+  ```bash
+  docker compose -f deploy/compose/docker-compose.yml -f deploy/compose/compose.proxied.yml up -d
+  ```
+
+  It has no default secret and refuses to start until `NAZR_PROXY_SECRET` is set in `.env` or the environment. See [deploy-proxied.md](deploy-proxied.md).
 
 ## Pointing the demo at it
 
