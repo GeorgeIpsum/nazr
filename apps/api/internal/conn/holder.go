@@ -1,8 +1,8 @@
 // Package conn wraps a net.Listener so every accepted connection carries a
 // *Holder with what was observed on the wire: the TLS ClientHello
 // fingerprint, the HTTP/2 connection preface fingerprint, the order of
-// request header names, and the client address (from PROXY protocol v2 when
-// enabled).
+// request header names, the client address (from PROXY protocol v2 when
+// enabled) and the TCP peer, which a PROXY protocol header never replaces.
 //
 // Wiring:
 //

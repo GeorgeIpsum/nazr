@@ -145,6 +145,35 @@ func TestEdgeTrust(t *testing.T) {
 	}
 }
 
+// Spec section 17: only a deployment that sets none of the new variables keeps the JA4 read it always had.
+func TestEdgeLegacy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*config.Config)
+		want bool
+	}{
+		{"no new variable", func(*config.Config) {}, true},
+		{"NAZR_TRUSTED_PROXIES, which is not new", withPeers, true},
+		{"NAZR_PROXY_PRESET", func(c *config.Config) { c.ProxyPreset = "cloudfront" }, false},
+		{"NAZR_PROXY_SECRET_HEADER", func(c *config.Config) { c.ProxySecretHeader = edgeSecretHeader }, false},
+		{"NAZR_PROXY_SECRET", func(c *config.Config) { c.ProxySecret = []string{edgeSecretA} }, false},
+		{"NAZR_JA3_HEADER", func(c *config.Config) { c.JA3Header = "x-ja3" }, false},
+		{"NAZR_HEADER_ORDER_HEADER", func(c *config.Config) { c.HeaderOrderHeader = "x-viewer-order" }, false},
+		{"NAZR_HEADER_COUNT_HEADER", func(c *config.Config) { c.HeaderCountHeader = "x-viewer-count" }, false},
+		{"NAZR_CLIENT_ADDR_HEADER", func(c *config.Config) { c.ClientAddrHeader = "x-client-addr" }, false},
+		{"NAZR_EDGE_TLS_HEADER", func(c *config.Config) { c.EdgeTLSHeader = "x-edge-tls" }, false},
+		{"NAZR_PROXY_STRIP_HEADERS", func(c *config.Config) { c.ProxyStripHeaders = []string{"via"} }, false},
+		{"NAZR_PROXY_HASH_TLS", func(c *config.Config) { c.ProxyHashTLS = false }, false},
+	} {
+		cfg := defaultConfig(t)
+		cfg.TLSMode = "proxied"
+		tc.set(&cfg)
+		if got := newEdgeConfig(cfg).legacy; got != tc.want {
+			t.Errorf("%s: legacy %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestEdgeInactiveOutsideProxiedMode(t *testing.T) {
 	before := metricValue(t, `nazr_edge_requests_total{trusted="false"}`)
 	e := newEnv(t, func(c *config.Config, _ *fakeStore) { withSecrets(edgeSecretA)(c); withPeers(c) }) // terminate mode

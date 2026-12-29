@@ -66,6 +66,7 @@ func TestEdgeOrder(t *testing.T) {
 		{"count mismatch", nil, req(true, one("Host:User-Agent:Via:Accept"), "5"), nil, fallback, "fallback", bad},
 		{"count header missing", nil, req(true, one("Host:User-Agent")), nil, fallback, "fallback", bad},
 		{"count not a decimal integer", nil, req(true, one("Host:User-Agent"), "two"), nil, fallback, "fallback", bad},
+		{"count with a sign", nil, req(true, one("Host:User-Agent:Via:Accept"), "+4"), nil, fallback, "fallback", bad},
 		{"count header sent twice", nil, req(true, one("Host:User-Agent"), "2", "2"), nil, fallback, "fallback", bad},
 		{"order header sent twice", nil, req(true, []string{"Host:Accept", "Host:Accept"}, "2"), nil, fallback, "fallback", bad},
 		{"order value with no name", nil, req(true, one(" : "), "0"), nil, fallback, "fallback", bad},
@@ -191,7 +192,14 @@ func TestEdgeOrderInResponse(t *testing.T) {
 
 // Spec section 3: a change to the set of headers an edge adds does not change any thumbmark.
 func TestEdgeAddedHeadersDoNotChangeThumbmark(t *testing.T) {
-	for _, mode := range []string{"reported", "fallback", "sniffed"} {
+	sources := []string{"edge", "fallback", "sniffed"}
+	counts := func() (out []float64) {
+		for _, s := range sources {
+			out = append(out, metricValue(t, `nazr_edge_header_order_total{source="`+s+`"}`))
+		}
+		return out
+	}
+	for i, mode := range []string{"reported", "fallback", "sniffed"} { // in the order of sources
 		run := func(more bool) string {
 			e := proxiedEnv(t, withOrder, func(c *config.Config) {
 				if mode == "sniffed" {
@@ -216,9 +224,14 @@ func TestEdgeAddedHeadersDoNotChangeThumbmark(t *testing.T) {
 				h.PushOrder(http.MethodPost, httpfp.SortedNames(r, nil))
 				r = r.WithContext(WithHolder(r.Context(), h))
 			}
+			want := counts()
+			want[i]++
 			w := e.do(r)
 			if w.Code != http.StatusOK {
 				t.Fatalf("%s: status %d: %s", mode, w.Code, w.Body.String())
+			}
+			if got := counts(); !slices.Equal(got, want) {
+				t.Fatalf("%s: header order counts for %v are %v, want %v", mode, sources, got, want)
 			}
 			return decodeResp(t, w)["thumbmark"].(string)
 		}

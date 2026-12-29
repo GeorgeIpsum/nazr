@@ -295,8 +295,10 @@ const maxOrderValue = 7680
 // readOrder sets the effective header order of a request in proxied mode. With
 // an order header configured it is the list the edge reports. When that list is
 // not usable, for whatever reason, it is the fallback and edge_order is added
-// to er.errs: one fallback for every reason, so that the thumbmark does not
-// depend on which one it was. Without an order header it is the sniffed order
+// to er.errs. The fallback is computed alike for every reason, but it lists the
+// names that arrived: the thumbmark is independent of the reason only when the
+// strip set covers the edge's own header names, the order and count headers
+// included, as a preset's does. Without an order header it is the sniffed order
 // without the strip set, or the fallback when nothing was sniffed.
 func (ec *edgeConfig) readOrder(r *http.Request, er *edgeResult, sniffed []string) {
 	switch {

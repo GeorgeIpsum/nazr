@@ -136,9 +136,32 @@ func TestInteractUntrusted(t *testing.T) {
 	for _, check := range []bool{true, false} {
 		e := widgetEdgeEnv(t, check)
 		ch, id := seed(e, check)
-		if out := interact(e, ch, id, check); out["verdict"] != "interactive" || out["token"] == nil {
+		if out := interact(e, ch, id, check); out["verdict"] != "interactive" || out["token"] == nil || out["visitor_id"] == nil || out["ticket"] == nil {
 			t.Fatalf("check %v: outcome %v", check, out)
 		}
+	}
+}
+
+// A backend that calls siteverify around the edge can still spend a token that was earned through it.
+func TestSiteverifyWithoutEdgeSecret(t *testing.T) {
+	e := newSiteverifyEnv(t, func(c *config.Config, s *fakeStore) {
+		interactConfig(c, s)
+		c.TLSMode = "proxied"
+		withSecrets(edgeSecretA)(c)
+	}, nil)
+	ch, id := mintTestChallenge(t, e.env, "https://shop.example")
+	out := postReport(t, e.env, widgetBody(t, e.env, ch, id), secretIf(true))
+	tok, _ := out["token"].(string)
+	if out["verdict"] != "pass" || tok == "" {
+		t.Fatalf("trusted report: outcome %v", out)
+	}
+	before := metricValue(t, `nazr_edge_requests_total{trusted="false"}`)
+	status, got := e.verify(t, map[string]string{"secret": e.secret, "token": tok})
+	if status != http.StatusOK || got["success"] != true || got["verdict"] != "pass" || got["fingerprint"] != out["fingerprint"] || e.report(id).VerifiedAt == nil {
+		t.Fatalf("status %d body %v", status, got)
+	}
+	if after := metricValue(t, `nazr_edge_requests_total{trusted="false"}`); after != before+1 {
+		t.Fatalf("siteverify counted as untrusted: %v -> %v, want one more", before, after)
 	}
 }
 

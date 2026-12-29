@@ -67,7 +67,8 @@ func (s *server) handleInteract(w http.ResponseWriter, r *http.Request) {
 
 // processInteract verifies the interactive-stage challenge and its
 // proof-of-work, scores the trace and upgrades the inconclusive report once.
-// Only a successful upgrade with a passing trace yields a token.
+// Only a successful upgrade with a passing trace, on a request that did not
+// fail the edge check, yields a token.
 func (s *server) processInteract(r *http.Request) widgetOutcome {
 	invalid := widgetOutcome{Verdict: verdictInvalid}
 	ctx := r.Context()

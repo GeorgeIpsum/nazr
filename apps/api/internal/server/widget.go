@@ -272,7 +272,8 @@ type widgetOutcome struct {
 	VisitorID string `json:"visitor_id,omitempty"`
 	Ticket    string `json:"ticket,omitempty"`
 	// Interactive offers the second, harder challenge to an inconclusive
-	// visitor whose reputation alone held the pass back.
+	// visitor whose reputation alone held the pass back and whose request did
+	// not fail the edge check.
 	Interactive *interactiveOffer `json:"interactive,omitempty"`
 }
 
