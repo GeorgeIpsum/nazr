@@ -1,15 +1,19 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import type { Server } from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { EDGE_SECRET, EDGE_SECRET_HEADER, startFakeEdge } from "./fake-edge";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const apiDir = join(root, "apps/api");
 const bin = join(apiDir, "bin/nazr");
 const compose = join(root, "deploy/compose/docker-compose.yml");
 const ENDPOINT = "https://127.0.0.1:8443";
+const PROXIED_ENDPOINT = "http://127.0.0.1:8445";
 const widgetDir = join(root, "packages/widget/dist");
 const DEFAULT_DB = "postgres://nazr:nazr@localhost:5432/nazr?sslmode=disable";
 
@@ -24,25 +28,58 @@ function portInUse(port: number): Promise<boolean> {
   });
 }
 
+async function stop(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null) return;
+  child.kill("SIGTERM");
+  await new Promise<void>((r) => {
+    const t = setTimeout(() => {
+      child.kill("SIGKILL");
+      r();
+    }, 5000);
+    child.once("exit", () => {
+      clearTimeout(t);
+      r();
+    });
+  });
+}
+
+/** Waits for url to answer 200 while child is still running. */
+async function waitReady(url: string, child: ChildProcess): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error("API process exited during startup");
+    try {
+      // Ignore the self-signed certificate for the readiness probe only. Not execFileSync:
+      // the fake edge runs in this process and could not answer while it blocks.
+      const { stdout } = await promisify(execFile)("curl", [
+        "-ksS",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        url,
+      ]);
+      if (stdout === "200") break;
+    } catch {
+      // not up yet
+    }
+    if (Date.now() > deadline) throw new Error("API did not become ready in 60s");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
 export default async function globalSetup(): Promise<() => Promise<void>> {
   let startedCompose = false;
   let api: ChildProcess | undefined;
+  let proxiedApi: ChildProcess | undefined;
+  let edge: Server | undefined;
   const tmp = mkdtempSync(join(tmpdir(), "nazr-e2e-"));
 
   const teardown = async (): Promise<void> => {
-    if (api && api.exitCode === null) {
-      api.kill("SIGTERM");
-      await new Promise<void>((r) => {
-        const t = setTimeout(() => {
-          api?.kill("SIGKILL");
-          r();
-        }, 5000);
-        api?.once("exit", () => {
-          clearTimeout(t);
-          r();
-        });
-      });
-    }
+    edge?.close();
+    edge?.closeAllConnections();
+    await stop(proxiedApi);
+    await stop(api);
     if (startedCompose) {
       execFileSync("docker", ["compose", "-f", compose, "--profile", "dev", "down", "-v"], {
         stdio: "inherit",
@@ -143,25 +180,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
 
     api = spawn(bin, ["serve"], { env, stdio: ["ignore", "inherit", "inherit"] });
 
-    const deadline = Date.now() + 60_000;
-    for (;;) {
-      if (api.exitCode !== null) throw new Error("API process exited during startup");
-      try {
-        // Ignore the self-signed certificate for the readiness probe only.
-        const out = execFileSync(
-          "curl",
-          ["-ksS", "-o", "/dev/null", "-w", "%{http_code}", `${ENDPOINT}/readyz`],
-          {
-            stdio: ["ignore", "pipe", "ignore"],
-          },
-        ).toString();
-        if (out === "200") break;
-      } catch {
-        // not up yet
-      }
-      if (Date.now() > deadline) throw new Error("API did not become ready in 60s");
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    await waitReady(`${ENDPOINT}/readyz`, api);
 
     const created = execFileSync(bin, ["keys", "create", "--label", "e2e"], { env }).toString();
     const lines = created.split("\n");
@@ -173,6 +192,28 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     process.env.NAZR_E2E_KEY = apiKey;
     process.env.NAZR_E2E_ENDPOINT = ENDPOINT;
     process.env.NAZR_E2E_ADMIN_TOKEN = "e2e-admin";
+
+    // The same API in proxied mode, reached only through the fake edge. It shares the
+    // database, so the key above works for both.
+    const proxiedEnv = {
+      ...env,
+      NAZR_TLS_MODE: "proxied",
+      NAZR_LISTEN_ADDR: "127.0.0.1:8444",
+      NAZR_METRICS_ADDR: "off",
+      NAZR_DATA_DIR: join(tmp, "data-proxied"),
+      NAZR_PROXY_PRESET: "cloudfront",
+      NAZR_PROXY_SECRET_HEADER: EDGE_SECRET_HEADER,
+      NAZR_PROXY_SECRET: EDGE_SECRET,
+      NAZR_TRUSTED_PROXIES: "127.0.0.1/32",
+    };
+    execFileSync("mkdir", ["-p", proxiedEnv.NAZR_DATA_DIR]);
+    proxiedApi = spawn(bin, ["serve"], {
+      env: proxiedEnv,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    edge = await startFakeEdge(8445, 8444);
+    await waitReady(`${PROXIED_ENDPOINT}/readyz`, proxiedApi);
+    process.env.NAZR_E2E_PROXIED_ENDPOINT = PROXIED_ENDPOINT;
   } catch (e) {
     await teardown();
     throw e;

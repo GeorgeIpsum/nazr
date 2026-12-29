@@ -14,9 +14,16 @@ export interface Result {
 export const endpoint = () => process.env.NAZR_E2E_ENDPOINT as string;
 export const apiKey = () => process.env.NAZR_E2E_KEY as string;
 
-export async function openDemo(page: Page): Promise<void> {
+/** The proxied-mode API behind the fake edge. Throws when unset, so a spec never falls back to endpoint(). */
+export function proxiedEndpoint(): string {
+  const ep = process.env.NAZR_E2E_PROXIED_ENDPOINT;
+  if (!ep) throw new Error("NAZR_E2E_PROXIED_ENDPOINT is not set");
+  return ep;
+}
+
+export async function openDemo(page: Page, ep: string = endpoint()): Promise<void> {
   await page.goto("/");
-  await page.fill("#endpoint", endpoint());
+  await page.fill("#endpoint", ep);
   await page.fill("#apiKey", apiKey());
 }
 
