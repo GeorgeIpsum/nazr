@@ -480,7 +480,7 @@ Consequence: a deployment that changes mode, changes preset or flips `NAZR_PROXY
 
 ### 8.10 Client port and the new columns
 
-One goose migration, `apps/api/migrations/00006_edge.sql`:
+One goose migration, `apps/api/migrations/00007_edge.sql`:
 
 | Table | Column | Type | Nullable | Meaning |
 |---|---|---|---|---|
@@ -527,7 +527,7 @@ The per-request chain in `(*server).route` (`internal/server/server.go`) becomes
 | `apps/api/internal/server/server_test.go` | `TestServerComponentsStringifiable` and the two proxied tests follow the new signatures and the JA4 validation. |
 | `apps/api/internal/server/metrics.go` | The two new counters, registered in `init`. The help text of `parseErrorsTotal`. |
 | `apps/api/cmd/nazr/serve.go` | The start-up warning of 8.2 and the ignored-preset line of 8.3, in `runServer` after the logger is built. |
-| `apps/api/migrations/00006_edge.sql` (new) | Section 8.10. |
+| `apps/api/migrations/00007_edge.sql` (new) | Section 8.10. |
 
 ## 9. Phase B: inline TCP capture
 
@@ -583,7 +583,7 @@ On `main` the capture keeps only those two values. It does not keep the saved SY
 
 ### 9.5 Storage
 
-One goose migration, `apps/api/migrations/00007_tcp.sql`:
+One goose migration, `apps/api/migrations/00008_tcp.sql`:
 
 | Table | Column | Type | Nullable | Meaning |
 |---|---|---|---|---|
@@ -707,7 +707,7 @@ Flagged work. None of it is on `main` or in the public build, and none is built 
 
 Phase A is merged with the lowercase rule and the two counters of section 8.5 before A-live has run. Its release note says that the pseudo-header handling and the count comparison may change thumbmarks once, when T5, T6 and T8 are recorded. Phase A-fix is the release that carries those corrections.
 
-Phase 0 has no migration. Phase A takes `00006`. Phase B is built later and takes the next free number, which this document writes as `00007`. Both change `internal/conn/holder.go`, `internal/conn/listener.go`, `internal/server/thumbmark.go`, `internal/server/widget.go`, `internal/config/config.go`, the two store files, `serve.go` and `docs/signals.md`.
+Phase 0 has no migration. Phase A takes `00007`. Phase B is built later and takes the next free number, which this document writes as `00008`. Both change `internal/conn/holder.go`, `internal/conn/listener.go`, `internal/server/thumbmark.go`, `internal/server/widget.go`, `internal/config/config.go`, the two store files, `serve.go` and `docs/signals.md`.
 
 The message to FoxIO (section 12.5) is not a phase. It follows the Phase 0 release and the image removal. Its answer gates the capture half of Phase B. Flagged work needs more than the answer: a usage or licensing agreement with FoxIO.
 
@@ -855,7 +855,7 @@ All by the owner on 2026-12-25 unless a line says otherwise.
   - The interactive widget step is closed to untrusted requests, as section 8.2 proposed.
   - The three behaviour changes of section 17, items 2 and 5, are accepted with a release note.
   - Phase A merges before A-live. Its release note calls the `cloudfront` preset provisional.
-  - The Phase A plan covers the code, migration `00006`, the deployment guide and the proxied smoke pass. A-live is a separate plan, and nothing from section 18 is pulled in.
+  - The Phase A plan covers the code, migration `00007`, the deployment guide and the proxied smoke pass. A-live is a separate plan, and nothing from section 18 is pulled in.
   - The Phase 0 release ships first and on its own. Phase A is a later release.
 - **Edge presets are a general mechanism** (section 8.3). Decided in principle. `cloudfront` is the only preset that ships.
 

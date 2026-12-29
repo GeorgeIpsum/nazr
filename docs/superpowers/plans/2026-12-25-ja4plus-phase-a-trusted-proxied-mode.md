@@ -4,11 +4,11 @@
 
 **Goal:** Make `NAZR_TLS_MODE=proxied` safe behind an edge that terminates TLS: edge-supplied fingerprints, header order and client address are honoured only on a request that provably came through the edge, every edge value is validated, and a deployment that sets none of the new variables keeps its thumbmarks, columns and responses.
 
-**Architecture:** One new middleware, `edge`, runs after `headerOrder` on every route. It decides once per request whether the request is edge-trusted (socket peer inside `NAZR_TRUSTED_PROXIES`, and a shared secret header compared in constant time), validates the edge inputs, computes the effective header order and puts one result in the request context. The handlers read that result where they read `proxiedJA4`, `requestOrder` and `ClientIP` today. Configuration gains ten variables and a preset mechanism in `internal/config`, the store gains five nullable columns in migration `00006`, and nothing is added to the map `serverComponents` returns.
+**Architecture:** One new middleware, `edge`, runs after `headerOrder` on every route. It decides once per request whether the request is edge-trusted (socket peer inside `NAZR_TRUSTED_PROXIES`, and a shared secret header compared in constant time), validates the edge inputs, computes the effective header order and puts one result in the request context. The handlers read that result where they read `proxiedJA4`, `requestOrder` and `ClientIP` today. Configuration gains ten variables and a preset mechanism in `internal/config`, the store gains five nullable columns in migration `00007`, and nothing is added to the map `serverComponents` returns.
 
 **Tech Stack:** Go 1.26 (`apps/api`, standard library only: `crypto/sha256`, `crypto/subtle`, `regexp`, `net/netip`, `net/http/httputil`), goose migrations on Postgres, Prometheus client, Playwright with `node:http` (`apps/demo/e2e`), Docker Compose with `curl` and `jq` (`deploy/compose`), pnpm and Turborepo.
 
-**Spec:** `docs/superpowers/specs/2026-12-25-ja4plus-architecture-design.md`: the preamble, sections 3, 4, 8, 13, 14, 15.2, 15.3, 16, 17, 19 and 20. Phase 0 of that spec is already on `main`. Line numbers in this plan refer to the tree at `2f4af71`. Other work lands on `main` while this plan is executed, so every edit locates its anchor by the quoted text, not by the line number.
+**Spec:** `docs/superpowers/specs/2026-12-25-ja4plus-architecture-design.md`: the preamble, sections 3, 4, 8, 13, 14, 15.2, 15.3, 16, 17, 19 and 20. Phase 0 of that spec is already on `main`. Line numbers in this plan refer to the tree at `2f4af71`. Other work lands on `main` while this plan is executed, so every edit locates its anchor by the quoted text, not by the line number. Device proof (`docs/superpowers/plans/2026-12-29-device-proof.md`) landed first: it took migration `00006`, added columns to `widget_reports` and fields to the report, interact and siteverify handlers, and Phase A takes `00007`.
 
 ## Global Constraints
 
@@ -22,13 +22,13 @@ Every task's requirements include this section, and a task that is handed to an 
   4. An untrusted request never gets a widget verdict better than `inconclusive`, and the interactive offer is withheld from it.
   5. In proxied mode a JA4 header value that is not a valid JA4 is dropped, a valid one is lowercased before use, and `NAZR_JA4_HEADER=off` disables the input. The release note says so.
   6. Phase A merges before the live tests. Header-order handling may change thumbmarks once more in a later corrective release. The release note calls the `cloudfront` preset provisional.
-  7. Scope: the code of spec section 8, migration `00006`, the deployment guide, the proxied smoke pass, and the documentation rows of spec section 16 that belong to Phase A. The live tests on a real distribution, the corrective release, Phase B and spec section 18 are out of scope and no task builds toward them.
+  7. Scope: the code of spec section 8, migration `00007`, the deployment guide, the proxied smoke pass, and the documentation rows of spec section 16 that belong to Phase A. The live tests on a real distribution, the corrective release, Phase B and spec section 18 are out of scope and no task builds toward them.
   8. The Phase 0 release ships first and alone. Phase A is a later release.
 - No request is rejected for failing the edge check. An untrusted request is served with the status it would otherwise get: never 403 because of the check.
 - No key is added to the map `serverComponents` returns. Its keys stay `tls`, `h2`, `header`, `ip`. No response key is added. The client port, the edge-trusted flag, the edge TLS string and the edge JA3 go to columns only.
 - The server hashes exactly the server components it returns: when `tls` is out of the hash it is out of the response `components` and out of stored components (spec section 8.6, property 1). The response shape does not change (property 2).
 - Cross-language invariants: `packages/thumbmark/src/**` (so `options.ts`), `apps/api/internal/fingerprint/**` (so `rules.go`, `surrogate.go`), `apps/api/internal/jsnum/**` and `apps/api/testdata/fixtures/**` are not touched. `pnpm --filter @nazr/thumbmark fixtures` produces no diff after every task. Fixtures are never edited by hand.
-- Frozen files, not touched by any task: migrations `00001` to `00005`, `apps/api/go.mod`, `apps/api/go.sum`, every `package.json`, `pnpm-lock.yaml`, `apps/api/Dockerfile`, `.github/**`, `deploy/terraform/**`, `deploy/compose/docker-compose.yml`, `deploy/compose/compose.plain.yml`, `apps/api/internal/conn/peek.go`, `apps/api/internal/conn/h1sniff.go`, `apps/demo/e2e/hash-agreement.spec.ts`, `apps/demo/e2e/stock-client.spec.ts`, `.gitleaks.toml`, `.gitleaksignore`, everything under `docs/superpowers/`. No Go or npm dependency is added.
+- Frozen files, not touched by any task: migrations `00001` to `00006`, `apps/api/go.mod`, `apps/api/go.sum`, every `package.json`, `pnpm-lock.yaml`, `apps/api/Dockerfile`, `.github/**`, `deploy/terraform/**`, `deploy/compose/docker-compose.yml`, `deploy/compose/compose.plain.yml`, `apps/api/internal/conn/peek.go`, `apps/api/internal/conn/h1sniff.go`, `apps/demo/e2e/hash-agreement.spec.ts`, `apps/demo/e2e/stock-client.spec.ts`, `.gitleaks.toml`, `.gitleaksignore`, everything under `docs/superpowers/`. No Go or npm dependency is added.
 - New variables, with the spec's names, types and defaults:
 
   | Variable | Type | Default |
@@ -76,7 +76,7 @@ Each line names an input the spec implies and the test that pins it.
 
 | File | Responsibility after Phase A |
 |---|---|
-| `apps/api/migrations/00006_edge.sql` (new) | The five nullable columns. |
+| `apps/api/migrations/00007_edge.sql` (new) | The five nullable columns. |
 | `apps/api/internal/store/events.go`, `widget.go` | `Event` and `WidgetReport` carry the new fields; the INSERTs write them; `UpgradeWidgetReport` refuses a report stored as untrusted. |
 | `apps/api/internal/conn/holder.go`, `listener.go` | `PeerAddr`, the socket peer, beside `RemoteAddr`. |
 | `apps/api/internal/httpfp/order.go`, `component.go` | `Order` (names plus the exact flag), `EffectiveOrder`, `SortedNames`, `Component`. |
@@ -95,10 +95,10 @@ Each line names an input the spec implies and the test that pins it.
 
 ---
 
-### Task 1: Migration `00006` and the store fields
+### Task 1: Migration `00007` and the store fields
 
 **Files:**
-- Create: `apps/api/migrations/00006_edge.sql`
+- Create: `apps/api/migrations/00007_edge.sql`
 - Modify: `apps/api/internal/store/events.go`, `apps/api/internal/store/widget.go`
 - Test: `apps/api/internal/store/store_test.go`, `apps/api/internal/store/widget_test.go`
 
@@ -109,13 +109,13 @@ Each line names an input the spec implies and the test that pins it.
 - [ ] **Step 1: Record the base and check the starting state**
 
 Run: `git rev-parse --abbrev-ref HEAD && git rev-parse HEAD && git status --short && ls apps/api/migrations && git tag --list`
-Expected: `main`; a hash, which is `BASE`; no modified tracked file; the migrations `00001` to `00005` and no `00006`; the tags. A sixth migration that is not this one: stop and report, because the spec gives Phase A the number `00006`.
+Expected: `main`; a hash, which is `BASE`; no modified tracked file; the migrations `00001` to `00006` and no `00007`; the tags. A seventh migration that is not this one: stop and report, because the spec gives Phase A the number `00007`.
 
 Ruling 8 puts the Phase 0 release before Phase A. When the tag list shows only `v0.1.0`, the Phase 0 release has not been tagged yet. That does not stop this task, but put it in this task's report with the hash: from this task's commit on, every commit on `main` carries Phase A code, so the Phase 0 release is tagged at `BASE` or at an ancestor of it and never at a later commit. The simplest way to keep the ruling is to tag that release before this task commits.
 
 - [ ] **Step 2: Write the failing tests**
 
-In `store_test.go`: set `latestMigration = 6` and add "and edge" to its comment; add the five pairs `{"events", "edge_trusted"}, {"events", "client_port"}, {"events", "edge_tls"}, {"widget_reports", "edge_trusted"}, {"widget_reports", "client_port"}` to the list in `TestMigrateSchema`; add:
+In `store_test.go`: set `latestMigration = 7` and add "and edge" to its comment; add the five pairs `{"events", "edge_trusted"}, {"events", "client_port"}, {"events", "edge_tls"}, {"widget_reports", "edge_trusted"}, {"widget_reports", "client_port"}` to the list in `TestMigrateSchema`; add:
 
 ```go
 func TestEdgeColumnsOnEvents(t *testing.T) {
@@ -197,7 +197,7 @@ func TestEdgeColumnsOnWidgetReports(t *testing.T) {
 Run, from `apps/api`: `NAZR_TEST_REQUIRE_DB=1 go test ./internal/store -count=1`
 Expected: FAIL to compile with "unknown field EdgeTrusted in struct literal".
 
-- [ ] **Step 4: Write `apps/api/migrations/00006_edge.sql`**
+- [ ] **Step 4: Write `apps/api/migrations/00007_edge.sql`**
 
 ```sql
 -- +goose Up
@@ -216,7 +216,7 @@ ALTER TABLE events DROP COLUMN edge_trusted;
 
 - [ ] **Step 5: Add the fields and write them**
 
-`Event` gains the three fields and `WidgetReport` the two, with the types in Interfaces. `InsertEvent` appends `edge_trusted, client_port, edge_tls` as `$21, $22, $23`, and `InsertWidgetReport` appends `edge_trusted, client_port` as `$22, $23`, each mapped to NULL through a local `any` the way `ja3` is in `InsertEvent`. The two new `widget_reports` columns stay out of `widgetReportCols`: `scanWidgetReport` scans that list by position for every `RETURNING`. `UpgradeWidgetReport`'s `WHERE` clause gains `AND edge_trusted IS NOT FALSE`, and its comment says that a report from a request that failed the edge check is never upgraded.
+`Event` gains the three fields and `WidgetReport` the two, with the types in Interfaces. `InsertEvent` appends `edge_trusted, client_port, edge_tls` as `$21, $22, $23`, and `InsertWidgetReport` appends `edge_trusted, client_port` as `$26, $27`, each mapped to NULL through a local `any` the way `ja3` is in `InsertEvent`. The two new `widget_reports` columns stay out of `widgetReportCols`: `scanWidgetReport` scans that list by position for every `RETURNING`. `UpgradeWidgetReport`'s `WHERE` clause gains `AND edge_trusted IS NOT FALSE`, and its comment says that a report from a request that failed the edge check is never upgraded.
 
 - [ ] **Step 6: Run the tests to verify they pass**
 
@@ -226,7 +226,7 @@ Expected: `ok  	nazr/api/internal/store`, and the build and the lint script (`go
 - [ ] **Step 7: Commit**
 
 ```bash
-git add apps/api/migrations/00006_edge.sql apps/api/internal/store/events.go apps/api/internal/store/widget.go apps/api/internal/store/store_test.go apps/api/internal/store/widget_test.go
+git add apps/api/migrations/00007_edge.sql apps/api/internal/store/events.go apps/api/internal/store/widget.go apps/api/internal/store/store_test.go apps/api/internal/store/widget_test.go
 git commit -m "feat(api): edge columns on events and widget reports"
 ```
 
@@ -2616,7 +2616,7 @@ Expected: `same response: terminate`, `same response: plain`, `same response: pr
 - [ ] **Step 7: Existing tests were followed, not loosened**
 
 Run: `git diff "$BASE"..HEAD -- apps/api/internal/server/server_test.go apps/api/internal/httpfp/httpfp_test.go apps/api/internal/conn/conn_test.go apps/api/internal/config/config_test.go apps/api/internal/store/store_test.go | grep -E '^-[^-]'`
-Expected: the removed lines are only these: the `[]string` call forms of `EffectiveOrder` and `Component`, the two `serverComponents(` calls of `TestServerComponentsStringifiable`, `const latestMigration = 5` with its comment, and the lines of `TestRedactedHidesSecrets`, `TestLoadDefaults`, `TestThumbmarkHappyPath` and `TestProxiedModeReadsJA4Header` that gained a condition. No assertion about a thumbmark, a component or a response was removed. A removed line that a commit outside this plan made is set aside as Interfaces says.
+Expected: the removed lines are only these: the `[]string` call forms of `EffectiveOrder` and `Component`, the two `serverComponents(` calls of `TestServerComponentsStringifiable`, `const latestMigration = 6` with its comment, and the lines of `TestRedactedHidesSecrets`, `TestLoadDefaults`, `TestThumbmarkHappyPath` and `TestProxiedModeReadsJA4Header` that gained a condition. No assertion about a thumbmark, a component or a response was removed. A removed line that a commit outside this plan made is set aside as Interfaces says.
 
 - [ ] **Step 8: The invariants and the frozen files**
 
@@ -2625,11 +2625,11 @@ git log --oneline "$BASE"..HEAD -- packages/thumbmark apps/api/internal/fingerpr
   apps/api/go.mod apps/api/go.sum apps/api/Dockerfile .github deploy/terraform deploy/compose/docker-compose.yml deploy/compose/compose.plain.yml \
   apps/api/internal/conn/peek.go apps/api/internal/conn/h1sniff.go apps/demo/e2e/hash-agreement.spec.ts apps/demo/e2e/stock-client.spec.ts \
   .gitleaks.toml .gitleaksignore pnpm-lock.yaml '*package.json' docs/superpowers \
-  apps/api/migrations/00001_init.sql apps/api/migrations/00002_*.sql apps/api/migrations/00003_*.sql apps/api/migrations/00004_*.sql apps/api/migrations/00005_*.sql
+  apps/api/migrations/00001_init.sql apps/api/migrations/00002_*.sql apps/api/migrations/00003_*.sql apps/api/migrations/00004_*.sql apps/api/migrations/00005_*.sql apps/api/migrations/00006_*.sql
 ls apps/api/migrations
 ```
 
-Expected: the first command lists none of this plan's commits. A commit by other work on `main`, or the commit that adds this plan to `docs/superpowers/plans/`, is not this plan's concern. The second lists six files, the last one `00006_edge.sql`.
+Expected: the first command lists none of this plan's commits. A commit by other work on `main`, or the commit that adds this plan to `docs/superpowers/plans/`, is not this plan's concern. The second lists seven files, the last one `00007_edge.sql`.
 
 - [ ] **Step 9: Nothing for a FoxIO-licensed method, nothing private, no secret**
 
@@ -2656,7 +2656,7 @@ Expected: the thirteen commits of Tasks 1 to 13, in order, with any fix commits,
 - The live tests on a real distribution are a separate plan. Until they have run, the `cloudfront` preset is described as provisional, `NAZR_PROXY_HASH_TLS` stays `false` under it for good (ruling 2), and HTTP/3 in front of nazr stays unsupported (ruling 3).
 - The Phase A release note says the following.
   - **New.** Proxied mode can be trusted behind an edge that terminates TLS: a shared secret header (`NAZR_PROXY_SECRET_HEADER`, `NAZR_PROXY_SECRET`) and a peer check on `NAZR_TRUSTED_PROXIES`; validated edge inputs (`NAZR_JA3_HEADER`, `NAZR_HEADER_ORDER_HEADER`, `NAZR_HEADER_COUNT_HEADER`, `NAZR_CLIENT_ADDR_HEADER`, `NAZR_EDGE_TLS_HEADER`); `NAZR_PROXY_STRIP_HEADERS`; `NAZR_PROXY_HASH_TLS`; the preset `NAZR_PROXY_PRESET=cloudfront`; the counters `nazr_edge_requests_total` and `nazr_edge_header_order_total`; the guide `docs/deploy-proxied.md`. A request that fails the edge check is served, has its edge headers ignored, is stored with `edge_trusted = false` and never earns a widget token.
-  - **Migration.** `00006` adds five nullable columns (`events.edge_trusted`, `events.client_port`, `events.edge_tls`, `widget_reports.edge_trusted`, `widget_reports.client_port`). It is additive. `client_port` is filled in terminate and plain mode. In proxied mode it is the port from the client-address header when the edge supplies a valid one, the socket peer's port on a request that fails the edge check, and NULL otherwise.
+  - **Migration.** `00007` adds five nullable columns (`events.edge_trusted`, `events.client_port`, `events.edge_tls`, `widget_reports.edge_trusted`, `widget_reports.client_port`). It is additive. `client_port` is filled in terminate and plain mode. In proxied mode it is the port from the client-address header when the edge supplies a valid one, the socket peer's port on a request that fails the edge check, and NULL otherwise.
   - **Terminate and plain mode.** No thumbmark, response or existing column changes.
   - **Proxied mode, changes for existing deployments.** These are the four of spec section 17, items 2 to 5, and there is no other:
     1. The value of `NAZR_JA4_HEADER` must be a JA4 in the 36-character `a_b_c` form. Any other value is now dropped, so the request has no `tls` component and its thumbmark changes. A valid value is lowercased before use, so a proxy that sends uppercase characters gets a different `tls.ja4` and different thumbmarks.
