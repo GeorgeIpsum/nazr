@@ -206,7 +206,10 @@ func (c Config) Validate() error {
 	if slices.ContainsFunc(c.ProxySecret, func(s string) bool { return utf8.RuneCountInString(s) < minProxySecretLen }) {
 		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET: each value must have at least %d characters", minProxySecretLen))
 	}
-	if secretHeader != "" && c.secretHeaderTaken(secretHeader) {
+	if secretHeader != "" && !isToken(secretHeader) {
+		// The value is not echoed: a whole "name: secret" line may have been pasted.
+		errs = append(errs, errors.New("NAZR_PROXY_SECRET_HEADER: not a valid HTTP header name"))
+	} else if secretHeader != "" && c.secretHeaderTaken(secretHeader) {
 		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET_HEADER: %q is reserved, is another input header, or cannot be added by the preset's edge", secretHeader))
 	}
 	switch c.StoreIP {
@@ -239,6 +242,14 @@ func (c Config) Validate() error {
 }
 
 const minProxySecretLen = 16
+
+// isToken reports whether s is an RFC 9110 token, the form of a header name.
+func isToken(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		alnum := r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		return !alnum && !strings.ContainsRune("!#$%&'*+-.^_`|~", r)
+	})
+}
 
 // reservedSecretHeaders are headers a browser or an API client sends, so none
 // of them can carry the edge secret.

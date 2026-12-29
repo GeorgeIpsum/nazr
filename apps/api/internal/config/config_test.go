@@ -330,6 +330,12 @@ func TestValidateProxySecret(t *testing.T) {
 	for _, env := range bad {
 		if err := mustLoad(t, env).Validate(); err == nil || !strings.Contains(err.Error(), "NAZR_PROXY_SECRET") {
 			t.Errorf("%v: want an error naming NAZR_PROXY_SECRET, got %v", env, err)
+		} else {
+			for v := range strings.SplitSeq(env["NAZR_PROXY_SECRET"], ",") {
+				if v != "" && strings.Contains(err.Error(), v) {
+					t.Errorf("%v: the error carries a secret value: %v", env, err)
+				}
+			}
 		}
 	}
 	good := []map[string]string{
@@ -385,5 +391,28 @@ func TestValidateProxySecretHeaderName(t *testing.T) {
 	}
 	if err := mustLoad(t, base("x-origin-verify", map[string]string{"NAZR_PROXY_PRESET": "cloudfront"})).Validate(); err != nil {
 		t.Errorf("x-origin-verify under the preset: %v", err)
+	}
+}
+
+// A name that is not an HTTP token can arrive in no request, so every request would be untrusted.
+func TestValidateProxySecretHeaderToken(t *testing.T) {
+	const value = "edge-edge-edge-edge-1"
+	validate := func(name string) error {
+		return mustLoad(t, map[string]string{"NAZR_TLS_MODE": "proxied", "NAZR_PROXY_SECRET": value, "NAZR_PROXY_SECRET_HEADER": name}).Validate()
+	}
+	for _, name := range []string{"x origin verify", "x-origin-verify:", "x-origin\tverify", "x-origin-verify\x00", "x-origin-vérify", "x/origin", "(x-origin)",
+		"x,origin", `"x-origin"`, "x@origin", "[x]", "{x}", "x=y", "x;y", "x\x7f",
+		"x-origin-verify: " + value} { // the whole header line pasted as the name
+		err := validate(name)
+		if err == nil || !strings.Contains(err.Error(), "NAZR_PROXY_SECRET_HEADER") {
+			t.Errorf("%q: want an error naming NAZR_PROXY_SECRET_HEADER, got %v", name, err)
+		} else if strings.Contains(err.Error(), value) {
+			t.Errorf("%q: the error carries the secret value: %v", name, err)
+		}
+	}
+	for _, name := range []string{"x-origin-verify", "X-Origin-Verify", " x-origin-verify ", "x_origin.verify", "X0", "!#$%&'*+-.^_`|~09azAZ"} {
+		if err := validate(name); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
 	}
 }
