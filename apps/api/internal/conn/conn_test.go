@@ -32,6 +32,7 @@ type summary struct {
 	HeaderOrder []string `json:"header_order"`
 	HeaderKeys  []string `json:"header_keys"`
 	RemoteAddr  string   `json:"remote_addr"`
+	PeerAddr    string   `json:"peer_addr"`
 	ReqTLS      bool     `json:"req_tls"`
 	Proto       string   `json:"proto"`
 }
@@ -59,6 +60,7 @@ func summaryHandler(w http.ResponseWriter, r *http.Request) {
 		HeaderOrder: h.OrderFor(r),
 		HeaderKeys:  keys,
 		RemoteAddr:  v.RemoteAddr.String(),
+		PeerAddr:    v.PeerAddr.String(),
 		ReqTLS:      r.TLS != nil,
 		Proto:       r.Proto,
 	}
@@ -340,6 +342,10 @@ func TestProxyProtocolSetsRemoteAddr(t *testing.T) {
 	if s.RemoteAddr != src.String() {
 		t.Fatalf("remote addr = %q, want %q", s.RemoteAddr, src)
 	}
+	peer, err := netip.ParseAddrPort(s.PeerAddr)
+	if err != nil || !peer.Addr().IsLoopback() || peer.Port() == 0 || s.PeerAddr == src.String() {
+		t.Fatalf("peer addr = %q, want the loopback socket peer and not the PROXY source %s", s.PeerAddr, src)
+	}
 	if s.JA4 == "" || s.H2 == nil {
 		t.Fatalf("fingerprints lost behind PROXY header: %+v", s)
 	}
@@ -370,6 +376,9 @@ func TestNoTLSMode(t *testing.T) {
 	ap, err := netip.ParseAddrPort(s.RemoteAddr)
 	if err != nil || ap.Addr() != netip.MustParseAddr("127.0.0.1") {
 		t.Fatalf("remote addr = %q", s.RemoteAddr)
+	}
+	if s.PeerAddr != s.RemoteAddr {
+		t.Fatalf("peer addr %q, remote addr %q: want equal without PROXY protocol", s.PeerAddr, s.RemoteAddr)
 	}
 }
 

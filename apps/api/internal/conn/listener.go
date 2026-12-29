@@ -62,6 +62,7 @@ func (l *listener) Accept() (net.Conn, error) {
 	}
 	h := &Holder{
 		RemoteAddr: addrPort(c.RemoteAddr()),
+		PeerAddr:   addrPort(c.RemoteAddr()),
 		captureH2:  l.o.CaptureH2,
 		h2Limit:    l.o.H2Limit,
 	}

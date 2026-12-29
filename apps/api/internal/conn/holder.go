@@ -53,8 +53,12 @@ type Holder struct {
 	TLS        *tlsfp.Result
 	H2         *h2fp.Result
 	RemoteAddr netip.AddrPort
-	TLSError   error
-	H2Error    error
+	// PeerAddr is the TCP peer of the accepted connection. It differs from
+	// RemoteAddr when a PROXY protocol v2 header replaced that one: the header
+	// is a claim by the peer, not proof of who the peer is.
+	PeerAddr netip.AddrPort
+	TLSError error
+	H2Error  error
 
 	orders []orderEntry // FIFO of request header-name orders, oldest first
 
@@ -75,6 +79,7 @@ type HolderView struct {
 	TLS        *tlsfp.Result
 	H2         *h2fp.Result
 	RemoteAddr netip.AddrPort
+	PeerAddr   netip.AddrPort // see Holder.PeerAddr
 	TLSError   error
 	H2Error    error
 }
@@ -87,6 +92,7 @@ func (h *Holder) Snapshot() HolderView {
 		TLS:        h.TLS,
 		H2:         h.H2,
 		RemoteAddr: h.RemoteAddr,
+		PeerAddr:   h.PeerAddr,
 		TLSError:   h.TLSError,
 		H2Error:    h.H2Error,
 	}
