@@ -31,6 +31,9 @@ var (
 	classificationTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nazr_classification_total", Help: "Classifications emitted by /thumbmark.",
 	}, []string{"tor", "vpn", "bot", "datacenter", "private_relay"})
+	edgeRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nazr_edge_requests_total", Help: "Requests in proxied mode by edge trust (true, false, unchecked).",
+	}, []string{"trusted"})
 	listStaleDesc = prometheus.NewDesc("nazr_list_stale",
 		"1 when an intelligence source is not loaded or its last refresh failed.", []string{"source"}, nil)
 )
@@ -58,7 +61,7 @@ func (listStaleCollector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func init() {
-	registry.MustRegister(requestsTotal, requestDuration, parseErrorsTotal, classificationTotal,
+	registry.MustRegister(requestsTotal, requestDuration, parseErrorsTotal, classificationTotal, edgeRequestsTotal,
 		listStaleCollector{},
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 }

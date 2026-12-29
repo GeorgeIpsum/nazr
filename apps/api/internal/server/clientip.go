@@ -10,29 +10,57 @@ import (
 	"nazr/api/internal/conn"
 )
 
-// ClientIP returns the client address for r. In terminate and plain modes it
-// is the connection's address (from PROXY protocol when enabled, via the
-// holder) or r.RemoteAddr. In proxied mode the values of cfg.ClientIPHeader
-// are walked right to left, skipping addresses inside cfg.TrustedProxies; the
-// first untrusted address wins. When every entry is trusted the leftmost is
-// used; an unparseable entry stops the walk and the connection address is
-// used. The result is unmapped (IPv4-in-IPv6 becomes IPv4) and may be the
-// zero Addr when nothing parses.
+// ClientIP returns the client address for r, in one of three states. Outside
+// proxied mode it is the connection's address (from PROXY protocol when
+// enabled, via the holder) or r.RemoteAddr. In proxied mode, for a request
+// that fails a configured edge check, it is the socket peer: neither the
+// client-IP header nor a PROXY protocol address is consulted. For any other
+// request in proxied mode the values of cfg.ClientIPHeader are walked right to
+// left, skipping addresses inside cfg.TrustedProxies; the first untrusted
+// address wins. When every entry is trusted the leftmost is used; an
+// unparseable entry stops the walk and the connection address is used. The
+// result is unmapped (IPv4-in-IPv6 becomes IPv4) and may be the zero Addr when
+// nothing parses. In proxied mode the call removes the secret header from
+// r.Header when one is configured.
 func ClientIP(r *http.Request, holder *conn.Holder, cfg config.Config) netip.Addr {
+	ec := newEdgeConfig(cfg)
+	// No sniffed order: it has no part in the address, and requestOrder would
+	// consume a queued capture.
+	addr, _ := ec.client(r, holder, ec.evaluate(r, holder, nil))
+	return addr
+}
+
+// client returns the client's address and port under the edge decision er; see
+// ClientIP for the address. The port is 0 when it is not known.
+func (ec *edgeConfig) client(r *http.Request, h *conn.Holder, er *edgeResult) (netip.Addr, int) {
+	if er.untrusted() {
+		return er.peer.Addr(), int(er.peer.Port())
+	}
 	var peer netip.Addr
-	if holder != nil {
-		if ap := holder.Snapshot().RemoteAddr; ap.IsValid() {
-			peer = ap.Addr().Unmap()
+	port := 0
+	if h != nil {
+		if ap := h.Snapshot().RemoteAddr; ap.IsValid() {
+			peer, port = ap.Addr().Unmap(), int(ap.Port())
 		}
 	}
 	if !peer.IsValid() {
 		peer = parseHostAddr(r.RemoteAddr)
 	}
-	if cfg.TLSMode != "proxied" || cfg.ClientIPHeader == "" {
+	if !er.proxied {
+		return peer, port
+	}
+	// The socket's port belongs to the proxy, so none is reported from here on.
+	return ec.walkClientIP(r, peer), 0
+}
+
+// walkClientIP walks the client-IP header right to left over the walk list and
+// falls back to peer.
+func (ec *edgeConfig) walkClientIP(r *http.Request, peer netip.Addr) netip.Addr {
+	if ec.clientIPHeader == "" {
 		return peer
 	}
 	var entries []string
-	for _, line := range r.Header.Values(cfg.ClientIPHeader) {
+	for _, line := range r.Header.Values(ec.clientIPHeader) {
 		for _, e := range strings.Split(line, ",") {
 			if e = strings.TrimSpace(e); e != "" {
 				entries = append(entries, e)
@@ -42,14 +70,13 @@ func ClientIP(r *http.Request, holder *conn.Holder, cfg config.Config) netip.Add
 	if len(entries) == 0 {
 		return peer
 	}
-	trusted := parsePrefixes(cfg.TrustedProxies)
 	var last netip.Addr
 	for i := len(entries) - 1; i >= 0; i-- {
 		a := parseHostAddr(entries[i])
 		if !a.IsValid() {
 			return peer
 		}
-		if !inPrefixes(a, trusted) {
+		if !inPrefixes(a, ec.walk) {
 			return a
 		}
 		last = a
@@ -85,6 +112,10 @@ func parsePrefixes(list []string) []netip.Prefix {
 	}
 	return out
 }
+
+// UnparsedPrefixes returns how many entries of list are neither an address nor
+// a prefix. parsePrefixes drops them, so they match nothing.
+func UnparsedPrefixes(list []string) int { return len(list) - len(parsePrefixes(list)) }
 
 func inPrefixes(a netip.Addr, ps []netip.Prefix) bool {
 	for _, p := range ps {

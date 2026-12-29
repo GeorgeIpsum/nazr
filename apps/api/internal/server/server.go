@@ -83,7 +83,8 @@ type Deps struct {
 
 type server struct {
 	Deps
-	ready readyCache
+	edgeCfg *edgeConfig
+	ready   readyCache
 }
 
 // New returns the public HTTP handler. /metrics is served separately by
@@ -99,7 +100,7 @@ func New(d Deps) http.Handler {
 		d.Rand = rand.Float64
 	}
 	setStatusSource(d.Intel)
-	s := &server{Deps: d}
+	s := &server{Deps: d, edgeCfg: newEdgeConfig(d.Cfg)}
 	mux := http.NewServeMux()
 
 	authMW := auth.Middleware(d.Store, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache)
@@ -152,9 +153,11 @@ func New(d Deps) http.Handler {
 }
 
 // route applies the per-request chain shared by every route:
-// recover -> request ID -> header order -> metrics.
+// recover -> request ID -> header order -> edge -> metrics.
+// The edge runs after the header order because OrderFor matches the queued
+// capture against r.Header, and the edge deletes the secret header from it.
 func (s *server) route(name string, h http.Handler) http.Handler {
-	return s.recoverer(s.requestID(headerOrder(withMetrics(name, h))))
+	return s.recoverer(s.requestID(headerOrder(s.edge(withMetrics(name, h)))))
 }
 
 type orderKey struct{}
@@ -233,11 +236,14 @@ func holderFromContext(ctx context.Context) *conn.Holder {
 	return conn.FromContext(ctx)
 }
 
-func (s *server) clientIP(r *http.Request) (netip.Addr, conn.HolderView) {
+// clientIP returns the client address and port (0 when unknown) under the
+// edge decision er, and the connection's observations.
+func (s *server) clientIP(r *http.Request, er *edgeResult) (netip.Addr, int, conn.HolderView) {
 	h := holderFromContext(r.Context())
 	var view conn.HolderView
 	if h != nil {
 		view = h.Snapshot()
 	}
-	return ClientIP(r, h, s.Cfg), view
+	addr, port := s.edgeCfg.client(r, h, er)
+	return addr, port, view
 }

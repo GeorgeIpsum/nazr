@@ -23,7 +23,7 @@ const maxLogBody = 16 << 10
 func (s *server) handleLog(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if s.Limiter != nil {
-		addr, _ := s.clientIP(r)
+		addr, _, _ := s.clientIP(r, s.edgeFor(r))
 		ok, retry, err := s.Limiter.Allow(ctx, "log:"+addr.String(), s.Cfg.DefaultRateLimit)
 		if err != nil {
 			s.Logger.Warn("server: log rate limiter failed, allowing", "err", err)

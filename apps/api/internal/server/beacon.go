@@ -34,7 +34,8 @@ type beaconBody struct {
 // limiter rejects the request (429).
 func (s *server) handleBeacon(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	addr, view := s.clientIP(r)
+	er := s.edgeFor(r)
+	addr, _, view := s.clientIP(r, er)
 	if s.Limiter != nil {
 		ok, retry, err := s.Limiter.Allow(ctx, "beacon:"+addr.String(), s.Cfg.DefaultRateLimit)
 		if err != nil {
@@ -55,8 +56,8 @@ func (s *server) handleBeacon(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case view.TLS != nil && view.TLS.JA4 != "":
 		ja4 = view.TLS.JA4
-	case proxiedJA4(r, s.Cfg) != "":
-		ja4 = proxiedJA4(r, s.Cfg)
+	case er.ja4 != "":
+		ja4 = er.ja4
 	default:
 		ja4 = strings.TrimSpace(b.JA4)
 	}

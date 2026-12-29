@@ -382,13 +382,14 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	// The difficulty is the challenge's, which nazr minted and MACed.
 	powOK := widgettoken.VerifyPoW(ch.ID, body.pow, ch.Bits)
 
-	addr, view := s.clientIP(r)
+	er := s.edgeFor(r)
+	addr, port, view := s.clientIP(r, er)
 	s.countParseErrors(ctx, view)
 	var lookup ipintel.Lookup
 	if s.Intel != nil && addr.IsValid() {
 		lookup = s.Intel.Lookup(addr)
 	}
-	sc, ja4 := serverComponents(r, view, requestOrder(r), s.Cfg, addr, lookup)
+	sc, ja4 := serverComponents(r, view, er, s.Cfg, addr, lookup)
 	merged := fingerprint.Merge(body.components, filterServer(sc, body.components, widgetReportOptions))
 	device := fingerprint.Merge(body.components, filterServer(sc, body.components, widgetDeviceOptions))
 	delete(device, "ip") // one the client sent; the server's is filtered already
@@ -411,6 +412,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 		Components: s.storedComponents(body.components, sc), CreatedAt: now,
 		Hostname: ch.Origin, PowOK: powOK, Verdict: verdict,
 		DeviceHash: deviceHash, Bind: ch.Bind,
+		EdgeTrusted: er.trustedPtr(), ClientPort: port,
 	}
 	rep.Classification, _ = marshalJSON(classificationInfo{Tor: cls.Tor, VPN: cls.VPN, Bot: cls.Bot,
 		Datacenter: cls.Datacenter, PrivateRelay: cls.PrivateRelay, DangerLevel: cls.DangerLevel})

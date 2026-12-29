@@ -188,7 +188,7 @@ func TestReportThumbmarkUnchanged(t *testing.T) {
 	rep := findReport(t, e, id)
 
 	client := body["components"].(map[string]any)
-	sc, _ := serverComponents(req, widgetHolder(t).Snapshot(), append(slices.Clone(testHeaderOrder), "Origin"),
+	sc, _ := serverComponents(req, widgetHolder(t).Snapshot(), newEdgeConfig(e.cfg).evaluate(req, nil, append(slices.Clone(testHeaderOrder), "Origin")),
 		e.cfg, netip.MustParseAddr("203.0.113.42"), e.intel.lookup)
 	if sc["ip"] == nil {
 		t.Fatalf("server components carry no ip: %v", sc)

@@ -194,17 +194,15 @@ func marshalJSON(v any) (json.RawMessage, error) {
 }
 
 // serverComponents builds the server-observed components (unfiltered) and
-// returns the JA4 in effect ("" when none). order is the request's own wire
-// header order (nil: httpfp falls back to sorted keys). Every value is a type
-// fingerprint.StableStringify accepts.
-func serverComponents(r *http.Request, view conn.HolderView, order []string, cfg config.Config, addr netip.Addr, lookup ipintel.Lookup) (map[string]any, string) {
+// returns the JA4 in effect ("" when none). er supplies the edge's JA4 and the
+// effective header order. Every value is a type fingerprint.StableStringify
+// accepts.
+func serverComponents(r *http.Request, view conn.HolderView, er *edgeResult, cfg config.Config, addr netip.Addr, lookup ipintel.Lookup) (map[string]any, string) {
 	sc := map[string]any{}
 	ja4 := ""
 	tr := view.TLS
-	if tr == nil {
-		if v := proxiedJA4(r, cfg); v != "" {
-			tr = &tlsfp.Result{JA4: v} // synthetic: only the proxy's JA4 is known
-		}
+	if tr == nil && er.ja4 != "" {
+		tr = &tlsfp.Result{JA4: er.ja4} // synthetic: only the proxy's JA4 is known
 	}
 	if tr != nil {
 		if tr.Hello != nil {
@@ -217,19 +215,11 @@ func serverComponents(r *http.Request, view conn.HolderView, order []string, cfg
 	if view.H2 != nil {
 		sc["h2"] = view.H2.Component()
 	}
-	sc["header"] = httpfp.Component(r, httpfp.Order{Names: order})
+	sc["header"] = httpfp.Component(r, er.order)
 	if addr.IsValid() {
 		sc["ip"] = ipintel.Component(addr, lookup)
 	}
 	return sc, ja4
-}
-
-// proxiedJA4 returns the proxy-supplied JA4 header in proxied mode.
-func proxiedJA4(r *http.Request, cfg config.Config) string {
-	if cfg.TLSMode != "proxied" || cfg.JA4Header == "" {
-		return ""
-	}
-	return strings.TrimSpace(r.Header.Get(cfg.JA4Header))
 }
 
 // filterServer filters the server components with the client's rules. The
@@ -300,14 +290,14 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addr, view := s.clientIP(r)
+	er := s.edgeFor(r)
+	addr, port, view := s.clientIP(r, er)
 	s.countParseErrors(ctx, view)
 	var lookup ipintel.Lookup
 	if s.Intel != nil && addr.IsValid() {
 		lookup = s.Intel.Lookup(addr)
 	}
-	order := requestOrder(r)
-	sc, ja4 := serverComponents(r, view, order, s.Cfg, addr, lookup)
+	sc, ja4 := serverComponents(r, view, er, s.Cfg, addr, lookup)
 	hasTLS := view.TLS != nil || ja4 != ""
 
 	opts := fingerprint.OptionsFromRequest(body.options)
@@ -395,6 +385,7 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 		ID:          rid, APIKeyID: key.ID, VisitorID: vis.ID, Thumbmark: thumbmark, ClientHash: body.clientHash,
 		IPHash: ipHash, JA4: ja4, H2FP: h2fpStr, UserAgent: in.UserAgent, Path: body.path,
 		Metadata: body.metadataRaw, CreatedAt: s.Now().UTC(),
+		EdgeTrusted: er.trustedPtr(), ClientPort: port,
 	}
 	// JA3 is event-only (not a component): it hashes the extension wire
 	// order, which Chromium permutes per connection.

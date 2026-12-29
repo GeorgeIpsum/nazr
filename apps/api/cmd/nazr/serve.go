@@ -110,9 +110,27 @@ func serve(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// logProxyNotices logs what an operator should know about the proxied-mode
+// settings at start. It prints no list entry and no secret.
+func logProxyNotices(cfg config.Config, logger *slog.Logger) {
+	if cfg.TLSMode != "proxied" {
+		if cfg.ProxyPreset != "" {
+			logger.Info("NAZR_PROXY_PRESET is ignored unless NAZR_TLS_MODE=proxied", "preset", cfg.ProxyPreset)
+		}
+		return
+	}
+	if len(cfg.TrustedProxies) == 0 && len(cfg.ProxySecret) == 0 {
+		logger.Warn("proxied mode trusts edge headers from any peer; set NAZR_PROXY_SECRET or NAZR_TRUSTED_PROXIES")
+	}
+	if n := server.UnparsedPrefixes(cfg.TrustedProxies); n > 0 {
+		logger.Warn("NAZR_TRUSTED_PROXIES has entries that are not an address or a prefix; they match no peer", "count", n)
+	}
+}
+
 func runServer(cfg config.Config, logw io.Writer) error {
 	logger := newLogger(cfg, logw)
 	logger.Debug("effective config", "config", cfg.Redacted())
+	logProxyNotices(cfg, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

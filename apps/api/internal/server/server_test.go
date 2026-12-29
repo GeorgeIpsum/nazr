@@ -173,6 +173,9 @@ func TestThumbmarkHappyPath(t *testing.T) {
 		len(ev.Classification) == 0 || len(ev.Signals) == 0 || len(ev.Metadata) == 0 || ev.Components != nil {
 		t.Fatalf("event %+v", ev)
 	}
+	if ev.ClientPort != 5555 || ev.EdgeTrusted != nil {
+		t.Fatalf("client_port %d, edge_trusted %v: want the holder's port and no edge flag", ev.ClientPort, ev.EdgeTrusted)
+	}
 }
 
 func TestThumbmarkStabilizeExcludesServerKeys(t *testing.T) {
@@ -610,6 +613,9 @@ func TestProxiedModeReadsJA4Header(t *testing.T) {
 	if len(e.store.uaQueries) != 1 || e.store.uaQueries[0] != ja4 || e.store.events[0].JA4 != ja4 {
 		t.Fatalf("ja4 not used for families/event: %v", e.store.uaQueries)
 	}
+	if ev := e.store.events[0]; ev.EdgeTrusted != nil || ev.ClientPort != 0 {
+		t.Fatalf("edge_trusted %v, client_port %d: want neither without a check", ev.EdgeTrusted, ev.ClientPort)
+	}
 
 	r = thumbmarkReq(t, e.key, marshal(t, stockBody(t)))
 	resp = decodeResp(t, e.do(r))
@@ -748,7 +754,7 @@ func TestServerComponentsStringifiable(t *testing.T) {
 	r := thumbmarkReq(t, "", nil)
 	r.Header.Set("Sec-CH-UA", `"Chromium";v="126"`)
 	view := fullHolder(t).Snapshot()
-	sc, _ := serverComponents(r, view, testHeaderOrder, cfg, netip.MustParseAddr("2001:db8::1"),
+	sc, _ := serverComponents(r, view, newEdgeConfig(cfg).evaluate(r, nil, testHeaderOrder), cfg, netip.MustParseAddr("2001:db8::1"),
 		ipintel.Lookup{ASN: 1, Tor: true, Country: "DE"})
 	for _, k := range []string{"tls", "h2", "header", "ip"} {
 		if sc[k] == nil {
@@ -779,7 +785,7 @@ func TestServerComponentsStringifiable(t *testing.T) {
 	}
 	cfg.TLSMode = "proxied"
 	r.Header.Set("x-ja4", "t13d_x")
-	sc, _ = serverComponents(r, conn.HolderView{}, nil, cfg, netip.Addr{}, ipintel.Lookup{})
+	sc, _ = serverComponents(r, conn.HolderView{}, newEdgeConfig(cfg).evaluate(r, nil, nil), cfg, netip.Addr{}, ipintel.Lookup{})
 	_ = fingerprint.StableStringify(sc)
 	ph := sc["header"].(map[string]any)
 	if _, ok := ph["ja4h"]; ok {
