@@ -406,6 +406,10 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	case !cls.Bot && cls.DangerLevel <= s.Cfg.WidgetPassMaxDanger:
 		verdict = verdictPass
 	}
+	// A request that failed the edge check never passes, whatever it scored.
+	if er.untrusted() && verdict == verdictPass {
+		verdict = verdictInconclusive
+	}
 
 	rep := store.WidgetReport{
 		ID: ch.ID, APIKeyID: key.ID, Nonce: ch.ID, Thumbmark: fingerprint.Hash(merged),
@@ -440,7 +444,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 	}
 	if verdict != verdictPass {
 		out := widgetOutcome{Verdict: verdict, Fingerprint: deviceHash}
-		if verdict == verdictInconclusive && !cls.Bot && s.Cfg.WidgetInteractive {
+		if verdict == verdictInconclusive && !cls.Bot && s.Cfg.WidgetInteractive && !er.untrusted() {
 			if k, ok := s.Signing.Lookup(ch.Kid); ok {
 				out.Interactive = s.interactiveOffer(ch, k.Secret, now)
 			}

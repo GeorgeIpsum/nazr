@@ -672,7 +672,8 @@ func (f *fakeStore) WidgetReportCorrelation(_ context.Context, keyID, id string,
 }
 
 // UpgradeWidgetReport mirrors the store: it moves the key's inconclusive,
-// token-less report to verdict once; any other state is ErrNotFound.
+// token-less report to verdict once, unless its request failed the edge check
+// (EdgeTrusted is false); any other state is ErrNotFound.
 func (f *fakeStore) UpgradeWidgetReport(_ context.Context, keyID, id, verdict string, interaction json.RawMessage, issuedAt *time.Time) (store.WidgetReport, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -682,7 +683,8 @@ func (f *fakeStore) UpgradeWidgetReport(_ context.Context, keyID, id, verdict st
 	}
 	for i := range f.reports {
 		r := &f.reports[i]
-		if r.ID != id || r.APIKeyID != keyID || r.Verdict != "inconclusive" || r.TokenIssuedAt != nil {
+		if r.ID != id || r.APIKeyID != keyID || r.Verdict != "inconclusive" || r.TokenIssuedAt != nil ||
+			(r.EdgeTrusted != nil && !*r.EdgeTrusted) {
 			continue
 		}
 		r.Verdict, r.Interaction, r.TokenIssuedAt = verdict, interaction, issuedAt

@@ -100,6 +100,9 @@ func (s *server) processInteract(r *http.Request) widgetOutcome {
 	}
 
 	passed, signals := interaction.Score(body.trace)
+	// A request that failed the edge check never passes, whatever its trace.
+	er := s.edgeFor(r)
+	passed = passed && !er.untrusted()
 	fired := map[string]bool{}
 	for name, f := range signals {
 		if f {
