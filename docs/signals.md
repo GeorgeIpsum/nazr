@@ -18,14 +18,14 @@ A component whose browser API is unavailable is omitted; `privacy` is always pre
 
 | Key | Present when | Fields |
 |---|---|---|
-| `tls` | TLS terminated here (full), or `proxied` mode with a JA4 header (only `ja4`) | `version`, `ja4`, `ja4_r`, `ciphers`, `extensions` (sorted ascending), `sig_algs`, `groups`, `sni`, `alpn`. GREASE values are dropped from the lists. JA3 is not included (see below) |
+| `tls` | TLS terminated here (full), or `proxied` mode with a valid JA4 header from the edge (only `ja4`). Also absent in `proxied` mode when `NAZR_PROXY_HASH_TLS` is `false`, which the `cloudfront` preset selects: the JA4 is then stored on the event and used for classification, and is not part of the thumbmark | `version`, `ja4`, `ja4_r`, `ciphers`, `extensions` (sorted ascending), `sig_algs`, `groups`, `sni`, `alpn`. GREASE values are dropped from the lists. JA3 is not included (see below) |
 | `h2` | `terminate` mode, HTTP/2 connection | `fingerprint` (Akamai-style string), `settings`, `window_update`, `priorities`, `pseudo_header_order` |
 | `header` | always | `order` (lowercased), `userAgent`, `accept`, `acceptEncoding`, `acceptLanguage` (`raw`, `q`), `clientHints`; absent headers are omitted |
 | `ip` | the client address is known | `address`, `version`, `asn`, `as_org`, `country`, `region`, `city`, `tor`, `vpn`, `datacenter`, `private_relay` |
 
 `tls` is the same on every connection from the same browser. Chromium permutes its TLS extension order per connection, so `tls.extensions` is sorted (as JA4 does) and JA3, which hashes the wire order, is left out of the component: the server stores the JA3 hash on the event only (`events.ja3_hash`). Session resumption is disabled in `terminate` mode because a resuming ClientHello adds `pre_shared_key` and would change JA4 for returning browsers.
 
-Header order is captured per request (each request's own HTTP/2 header block or HTTP/1.1 head) and depends on the TLS mode: `plain` captures HTTP/1.1 header order only; `terminate` captures it for HTTP/2 but not for HTTP/1.1 over TLS, where `header.order` falls back to sorted header names; `proxied` sees whatever order the proxy forwards. See [Connection modes](protocol.md#connection-modes-and-fingerprint-capture).
+Header order is captured per request (each request's own HTTP/2 header block or HTTP/1.1 head) and depends on the TLS mode: `plain` captures HTTP/1.1 header order only; `terminate` captures it for HTTP/2 but not for HTTP/1.1 over TLS, where `header.order` falls back to sorted header names; in `proxied` mode it is the order the edge reports in `NAZR_HEADER_ORDER_HEADER`; without that setting it is the order of the request nazr received, without the names in `NAZR_PROXY_STRIP_HEADERS`; and it is the sorted header names, without those names, when a configured report is not usable or no order was captured. See [Connection modes](protocol.md#connection-modes-and-fingerprint-capture).
 
 ## Classification
 
@@ -106,6 +106,8 @@ The signal needs a corpus mapping JA4 fingerprints to application families. With
 2. The FoxIO JA4 database. This is opt-in: FoxIO put the database behind an account at ja4db.foxio.io, so there is no default URL. Set `NAZR_JA4DB_URL` and `NAZR_JA4DB_TOKEN` (sent as a Bearer token) to enable it; refresh interval is 7 days.
 
 Warning: `/beacon` is unauthenticated (it is sent with `sendBeacon`, which cannot set headers). As a mitigation, a beacon is recorded only when the same client IP produced a `/thumbmark` event with the beacon's `thumbmark` in the last 10 minutes, and `/beacon` is rate limited per IP. That stops blind posting of `{ua, ja4}` pairs, but a client that calls `/thumbmark` first (which needs an API key, and in terminate mode the JA4 then comes from its own connection) can still seed observations for its own JA4, so the local corpus reports whatever family it likes and the mismatch never fires for it. Until you have a trusted corpus, set `NAZR_UA_JA4_MIN_OBSERVATIONS` high (for example 1000) or rely only on the FoxIO database.
+
+Behind an edge that terminates TLS (`proxied` mode) the signal covers less. The JA4 the edge reports can vary for one browser when the edge resumes TLS sessions, and the family lookup matches the whole string, so the signal covers only the values the corpus knows. It loses coverage on the others and does not fire wrongly on them. nazr also asks a client to beacon only when it saw no JA4, so in a deployment whose edge always sends one no beacon is requested, the local table is not fed, and the signal fires only with `NAZR_JA4DB_URL` configured.
 
 ## Interaction rules
 

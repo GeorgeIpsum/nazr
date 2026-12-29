@@ -195,12 +195,12 @@ The host page needs the nazr origin in `frame-src`, and nothing else for the fra
 
 | Verdict | Meaning | Token |
 |---|---|---|
-| `pass` | Challenge and proof-of-work valid; the visit is not classified as a bot and its danger level is at most `NAZR_WIDGET_PASS_MAX_DANGER` | yes |
-| `inconclusive` | Challenge and proof-of-work valid, but the classification is not clean (a bot, or a danger level above the limit). Automated browsers, where `navigator.webdriver` is true (Playwright, Selenium and the like), land here | no |
+| `pass` | Challenge and proof-of-work valid; the visit is not classified as a bot and its danger level is at most `NAZR_WIDGET_PASS_MAX_DANGER`, and the request passed the [edge check](protocol.md#connection-modes-and-fingerprint-capture), when one is configured | yes |
+| `inconclusive` | Challenge and proof-of-work valid, but the classification is not clean (a bot, or a danger level above the limit). Automated browsers, where `navigator.webdriver` is true (Playwright, Selenium and the like), land here. So does a report from a request that fails the edge check, whatever its classification | no |
 | `pow_failed` | The counter does not meet the difficulty | no |
 | `invalid` | Malformed body, challenge with a bad MAC, unknown key or past its expiry, or a challenge id that was already reported | no |
 | `interactive` | From `POST /widget/interact`: the visitor passed the click-to-verify step. See [Interactive step](#interactive-step) | yes |
-| `interactive_failed` | From `POST /widget/interact`: a scoring rule fired on the interaction trace | no |
+| `interactive_failed` | From `POST /widget/interact`: a scoring rule fired on the interaction trace, or the request failed the edge check | no |
 
 A challenge can be reported once. A second report for the same challenge is `invalid` and the first token stays valid. If the database is unavailable at report time, a would-be `pass` is downgraded to `inconclusive`: an outage never mints credentials.
 
@@ -265,7 +265,7 @@ The token carries two identifiers, both computed by nazr from the frame's own re
 - The operating system, the graphics driver or the hardware, when the change alters a collected component.
 - The browser's TLS or HTTP/2 fingerprint.
 - The time zone, the browser language, accessibility settings (contrast, reduced motion, inverted or forced colours), or an attached pointing device or display that changes what the browser reports.
-- nazr's own configuration, when it alters what the server observes, such as `NAZR_TLS_MODE`.
+- nazr's own configuration, when it alters what the server observes, such as `NAZR_TLS_MODE`, `NAZR_PROXY_PRESET` or `NAZR_PROXY_HASH_TLS`.
 
 nazr has no measured change rate for `fp`. It never includes the client address, so a new network or a VPN does not change it by itself.
 
@@ -389,7 +389,7 @@ A token earned through the interactive step has `"verdict": "interactive"` and a
 - On success and on `remoteip-mismatch`, `hostname` is always present (`""` when nazr did not observe the embedding origin) and `signals` is always an object (`{}` when empty).
 - `fingerprint`, `visitor_id`, `visitor_source` and `bind` are the token's `fp`, `vid`, `vsrc` and `bind`. nazr reads them from the stored report, and they normally equal the claims. Each is absent when the report has none.
 - `remoteip` is compared with the IP stored for the frame's request. Under `NAZR_STORE_IP=raw` that is the address itself; under `hash` nazr compares the salted identifier, so `NAZR_IP_HASH_SALT` must not change between report and verify. An unparseable `remoteip` never matches. IPv4-mapped IPv6 addresses are unmapped first.
-- `correlation` is the Phase 1 comparison of the frame's report with the `/thumbmark` event carrying the same nonce. `matched: false` means no such event. A refreshed token (after expiry and `reset()`) has a new `jti`, so its `correlation` is `matched: false` unless the host sends `/thumbmark` again with the new `nonce`.
+- `correlation` is the Phase 1 comparison of the frame's report with the `/thumbmark` event carrying the same nonce. `matched: false` means no such event. A refreshed token (after expiry and `reset()`) has a new `jti`, so its `correlation` is `matched: false` unless the host sends `/thumbmark` again with the new `nonce`. Behind an edge that terminates TLS, `ja4_match` is unreliable: the report and the `/thumbmark` request can carry different edge JA4 values for one browser.
 
 ### When the page and the frame differ
 
@@ -558,6 +558,7 @@ All of these must hold:
 
 - The report was `inconclusive` and the classification is not a bot. Automated browsers (`navigator.webdriver`, headless user agents) are never offered the step.
 - `NAZR_WIDGET_INTERACTIVE` is on (the default).
+- The request passed the [edge check](protocol.md#connection-modes-and-fingerprint-capture), when one is configured.
 - The host opted in with `data-container`, so the loader asked the frame for the step (`i=1` in the frame URL).
 
 The server's offer is an `interactive` object in the report response: a second challenge for the same id at `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` difficulty. Without `data-container` the offer is ignored and the widget behaves as in Phase 2a: the error callback gets `inconclusive`.

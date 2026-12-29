@@ -29,7 +29,7 @@ docker compose -f deploy/compose/docker-compose.yml exec -T api /nazr keys creat
 
 It prints the API key, then the key's siteverify secret (for [widget](widget.md) tokens), then an `id  prefix  label` line. Only the first line is the API key; both secrets are shown once. The API creates its widget signing key on first start.
 
-To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `/metrics` shows `nazr_edge_requests_total` with `trusted="true"` and `trusted="false"`. That is 29 checks in all. The script also fails if `permission denied` appears in the API logs.
+To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. What is left running then is the proxied stack of the third pass, on port 8080, not the default one; `docker compose -f deploy/compose/docker-compose.yml up -d` restores the normal stack. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `/metrics` shows `nazr_edge_requests_total` with `trusted="true"` and `trusted="false"`. That is 29 checks in all. The script also fails if `permission denied` appears in the API logs.
 
 ## Profiles
 
@@ -68,6 +68,10 @@ To use a real certificate:
   ```
 
   It has no default secret and refuses to start until `NAZR_PROXY_SECRET` is set in `.env` or the environment. See [deploy-proxied.md](deploy-proxied.md).
+
+  The override defaults `NAZR_PROXY_SECRET_HEADER` to `x-origin-verify`; the other files do not. nazr requires both variables or neither in every TLS mode, so with only `NAZR_PROXY_SECRET` in `.env` the base stack and `compose.plain.yml` exit at start. Set both in `.env`, or keep the secret out of `.env` and pass it in the environment when you run the proxied variant.
+
+  The override publishes plain HTTP on port 8080 on all interfaces. The origin therefore stays directly reachable (direct callers are served as untrusted), and the secret crosses the hop from the edge unencrypted. Restrict port 8080 to the edge.
 
 ## Pointing the demo at it
 

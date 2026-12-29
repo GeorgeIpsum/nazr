@@ -6,9 +6,9 @@ nazr is configured entirely through `NAZR_*` environment variables. Inspect the 
 nazr serve --print-config
 ```
 
-Unset secrets print empty. The listing below is that output from an empty environment (`env -i PATH=$PATH HOME=$HOME nazr serve --print-config`), annotated. Durations use Go syntax (`720h`, `30m`); lists are comma separated; booleans are `true` or `false`. Invalid values (bad `NAZR_TLS_MODE`, `NAZR_STORE_IP`, a sample rate outside 0-1, a non-positive body limit, ACME domains combined with inline PEM, `NAZR_POW_BITS` outside 0-32, a `NAZR_WIDGET_TOKEN_TTL` not greater than 0 or above 1h, `NAZR_WIDGET_PASS_MAX_DANGER` outside 0-5, a negative `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS`, or, with `NAZR_WIDGET_INTERACTIVE` on, `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` above 32) stop startup with an error.
+Unset secrets print empty. The listing below is that output from an empty environment (`env -i PATH=$PATH HOME=$HOME nazr serve --print-config`), annotated. Durations use Go syntax (`720h`, `30m`); lists are comma separated; booleans are `true` or `false`. Invalid values (bad `NAZR_TLS_MODE`, `NAZR_STORE_IP`, a sample rate outside 0-1, a non-positive body limit, ACME domains combined with inline PEM, `NAZR_POW_BITS` outside 0-32, a `NAZR_WIDGET_TOKEN_TTL` not greater than 0 or above 1h, `NAZR_WIDGET_PASS_MAX_DANGER` outside 0-5, a negative `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS`, with `NAZR_WIDGET_INTERACTIVE` on, `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` above 32, an unknown `NAZR_PROXY_PRESET`, a `NAZR_PROXY_SECRET` without `NAZR_PROXY_SECRET_HEADER` or the reverse, more than two secrets, a secret shorter than 16 characters, or a `NAZR_PROXY_SECRET_HEADER` that nazr reads for another purpose) stop startup with an error.
 
-Secrets (redacted in `--print-config` and in the debug log): `NAZR_DATABASE_URL`, `NAZR_REDIS_URL`, `NAZR_TLS_KEY_PEM`, `NAZR_MAXMIND_LICENSE_KEY`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT`, `NAZR_JA4DB_TOKEN`.
+Secrets (redacted in `--print-config` and in the debug log): `NAZR_DATABASE_URL`, `NAZR_REDIS_URL`, `NAZR_TLS_KEY_PEM`, `NAZR_MAXMIND_LICENSE_KEY`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT`, `NAZR_JA4DB_TOKEN`, `NAZR_PROXY_SECRET`.
 
 Related: [protocol.md](protocol.md), [signals.md](signals.md).
 
@@ -30,9 +30,19 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md).
 | `NAZR_ACME_EMAIL` | string | empty | Contact address for the ACME account |
 | `NAZR_ACME_DIR` | path | `<NAZR_DATA_DIR>/acme` when ACME is active | Certificate cache directory. Keep it on a persistent volume, or certificates are re-issued on restart |
 | `NAZR_PROXY_PROTOCOL` | bool | `false` | Read a PROXY protocol v2 header for the client address |
-| `NAZR_TRUSTED_PROXIES` | list of IPs or CIDRs | empty | Proxied mode: hops skipped when walking `NAZR_CLIENT_IP_HEADER` from the right |
+| `NAZR_TRUSTED_PROXIES` | list of IPs or CIDRs | empty | Proxied mode: hops skipped when walking `NAZR_CLIENT_IP_HEADER` from the right. When non-empty it is also the list the connection's socket peer must be inside for a request's edge headers to be trusted; see [connection modes](protocol.md#connection-modes-and-fingerprint-capture). An entry that is neither an address nor a prefix matches no peer, and `serve` logs how many there are at start. Write IPv4 ranges as IPv4: an IPv4-mapped IPv6 entry such as `::ffff:10.0.0.0/104` also matches no peer, and the start-up line does not count it |
 | `NAZR_CLIENT_IP_HEADER` | string | `x-forwarded-for` | Proxied mode: header carrying the client IP |
-| `NAZR_JA4_HEADER` | string | `x-ja4` | Proxied mode: header carrying the JA4 computed by the proxy |
+| `NAZR_JA4_HEADER` | string | `x-ja4` | Proxied mode: header carrying the JA4 computed by the edge. The value must be a JA4 and is lowercased; anything else is dropped. `off` disables the input. The name is used as written, as is that of `NAZR_CLIENT_IP_HEADER`: unlike the other header names below, neither is trimmed on load, so a name padded with spaces matches no header |
+| `NAZR_PROXY_PRESET` | empty or `cloudfront` | empty | Proxied mode: supplies values for the proxied-mode variables that are absent or empty; see [Proxied-mode presets](#proxied-mode-presets). Changing it changes every thumbmark of the deployment; see [Continuity](deploy-proxied.md#continuity) |
+| `NAZR_PROXY_SECRET_HEADER` | string | empty | Proxied mode: name of the request header in which the edge sends `NAZR_PROXY_SECRET`. Set it together with `NAZR_PROXY_SECRET` or not at all, in every mode; a half-set pair fails validation. Case does not matter. It cannot be a header nazr reads for another purpose: `User-Agent`, `Accept`, `Accept-Encoding`, `Accept-Language`, any `Sec-CH-UA*` name, `Cookie`, `Referer`, `Host`, `Origin`, `Content-Type`, `Content-Length`, `X-API-Key`, `Authorization`, the `NAZR_CLIENT_IP_HEADER` header or a configured edge input header. With the `cloudfront` preset it cannot begin with `x-amz-` or `x-edge-` either, because that edge cannot add such a header. nazr removes the header from the request once it is checked, so its name never reaches `header.order`. In the other modes the check does not run, and the name of this header (never its value) can appear in `header.order` when a request carries it |
+| `NAZR_PROXY_SECRET` | list of one or two strings, secret | empty | Proxied mode: the values accepted in `NAZR_PROXY_SECRET_HEADER`. A request must carry exactly one value of that header, equal to one of these, for its edge headers to be trusted. Each value has at least 16 characters. Two values let a rotation accept the old and the new one at once. A value cannot contain a comma, because the list is split on commas |
+| `NAZR_JA3_HEADER` | string | empty | Proxied mode: header carrying the JA3 hash computed by the edge. Stored in `events.ja3_hash`, never a component. `off` disables the input |
+| `NAZR_HEADER_ORDER_HEADER` | string | empty | Proxied mode: header carrying the viewer's header names in order, separated by colons. It is the source of `header.order`; when it is configured but not usable, `header.order` is the sorted header names. Without a preset, list the edge's header names in `NAZR_PROXY_STRIP_HEADERS` as well (see that row). `off` disables the input |
+| `NAZR_HEADER_COUNT_HEADER` | string | empty | Proxied mode: header carrying the viewer's header count as a decimal integer. Used only to detect a truncated order: when the count is missing or differs from the number of names reported, the order is not used. Ignored without an order header. `off` disables the input |
+| `NAZR_CLIENT_ADDR_HEADER` | string | empty | Proxied mode: header carrying the viewer's address and port (`ip:port`). A valid value supplies the client address in preference to `NAZR_CLIENT_IP_HEADER`, and the client port, stored in `events.client_port` and `widget_reports.client_port`. With an invalid value the connection address is used and `NAZR_CLIENT_IP_HEADER` is not consulted. `off` disables the input |
+| `NAZR_EDGE_TLS_HEADER` | string | empty | Proxied mode: header carrying the edge's description of the viewer's TLS session. Stored as sent in `events.edge_tls`, never a component. `off` disables the input |
+| `NAZR_PROXY_STRIP_HEADERS` | list | empty | Proxied mode: header names the edge adds, removed from the header order nazr captures itself and from the sorted fallback, on trusted and untrusted requests alike. Case does not matter, and an entry with a trailing `*` matches every name that starts with it. It is never applied to an order the edge reported. The secret header's name is always removed. Without a preset, list the name of every configured edge input header here; otherwise the sorted fallback, and so the thumbmark, depends on which of them arrived |
+| `NAZR_PROXY_HASH_TLS` | bool | `true` | Proxied mode: whether the edge's JA4 is the `tls` component and so part of the thumbmark. With `false` there is no `tls` component, but the JA4 is still stored on the event and the widget report and still used for classification. Changing it changes every thumbmark of the deployment; see [Continuity](deploy-proxied.md#continuity) |
 | `NAZR_CORS_ORIGINS` | list | `*` | Global CORS origins; used for preflight and as the baseline on real requests |
 | `NAZR_ADMIN_TOKEN` | string, secret | empty | Bearer token for `/admin/keys`. Admin routes return 404 when empty |
 | `NAZR_DEFAULT_RATE_LIMIT` | int | `600` | Requests per minute per key (overridable per key), and per IP on `/beacon` |
@@ -44,6 +54,37 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md).
 | `NAZR_AUTO_MIGRATE` | bool | `true` | Apply database migrations on `serve` start. `nazr migrate` does it explicitly |
 | `NAZR_LOG_LEVEL` | string | `info` | `debug`, `info`, `warn`, `error` |
 | `NAZR_LOG_FORMAT` | `json`, `text` | `json` | Log encoding |
+
+## Proxied-mode presets
+
+`NAZR_PROXY_PRESET` names a table of values for the proxied-mode variables:
+
+- The preset supplies a value for each of its variables that is absent or empty. A variable set to a non-empty value overrides the preset.
+- `off` (in any case) disables one input that the preset would supply. It works for `NAZR_JA4_HEADER`, `NAZR_JA3_HEADER`, `NAZR_HEADER_ORDER_HEADER`, `NAZR_HEADER_COUNT_HEADER`, `NAZR_CLIENT_ADDR_HEADER` and `NAZR_EDGE_TLS_HEADER`.
+- The preset applies only when `NAZR_TLS_MODE=proxied`. In any other mode it is ignored, and `serve` logs `NAZR_PROXY_PRESET is ignored unless NAZR_TLS_MODE=proxied` at start.
+- `nazr serve --print-config` shows the effective values, the preset's included.
+- A preset sets no secret and no peer list. Configure `NAZR_PROXY_SECRET` with `NAZR_PROXY_SECRET_HEADER`, or `NAZR_TRUSTED_PROXIES`, or both yourself.
+
+`cloudfront` is the only preset. It is provisional until it has been tested on a real distribution. Its `NAZR_PROXY_HASH_TLS=false` does not change in a later release; a deployment that wants the edge's JA4 in the thumbmark sets the variable to `true` itself.
+
+| Variable | Value under `cloudfront` |
+|---|---|
+| `NAZR_JA4_HEADER` | `CloudFront-Viewer-JA4-Fingerprint` |
+| `NAZR_JA3_HEADER` | `CloudFront-Viewer-JA3-Fingerprint` |
+| `NAZR_HEADER_ORDER_HEADER` | `CloudFront-Viewer-Header-Order` |
+| `NAZR_HEADER_COUNT_HEADER` | `CloudFront-Viewer-Header-Count` |
+| `NAZR_CLIENT_ADDR_HEADER` | `CloudFront-Viewer-Address` |
+| `NAZR_EDGE_TLS_HEADER` | `CloudFront-Viewer-TLS` |
+| `NAZR_PROXY_STRIP_HEADERS` | the list below |
+| `NAZR_PROXY_HASH_TLS` | `false` |
+
+The strip list holds the names this edge adds and the name of each edge input header that is enabled. With no input overridden or switched off it is:
+
+```text
+x-forwarded-*,x-amzn-*,x-amz-cf-id,via,cloudfront-*,cloudfront-viewer-ja4-fingerprint,cloudfront-viewer-ja3-fingerprint,cloudfront-viewer-header-order,cloudfront-viewer-header-count,cloudfront-viewer-address,cloudfront-viewer-tls
+```
+
+An explicit `NAZR_PROXY_STRIP_HEADERS` replaces this list and does not extend it. To strip more names, copy the list and add to it.
 
 ## Intel
 
@@ -98,6 +139,7 @@ NAZR_APPLE_RELAY_URL=
 NAZR_AUTO_MIGRATE=true
 NAZR_BODY_LIMIT=262144
 NAZR_CANVAS_PROBE_SCORING=false
+NAZR_CLIENT_ADDR_HEADER=
 NAZR_CLIENT_IP_HEADER=x-forwarded-for
 NAZR_COLLECT_SAMPLE_RATE=0.01
 NAZR_CORS_ORIGINS=*
@@ -106,9 +148,13 @@ NAZR_DATACENTER_URLS=
 NAZR_DATA_DIR=/data
 NAZR_DEFAULT_RATE_LIMIT=600
 NAZR_DEMO_DIR=
+NAZR_EDGE_TLS_HEADER=
 NAZR_EVENT_RETENTION=2160h0m0s
+NAZR_HEADER_COUNT_HEADER=
+NAZR_HEADER_ORDER_HEADER=
 NAZR_HTTP_ADDR=:80
 NAZR_IP_HASH_SALT=
+NAZR_JA3_HEADER=
 NAZR_JA4DB_TOKEN=
 NAZR_JA4DB_URL=
 NAZR_JA4_HEADER=x-ja4
@@ -122,7 +168,12 @@ NAZR_MAXMIND_EDITIONS=GeoLite2-City,GeoLite2-ASN
 NAZR_MAXMIND_LICENSE_KEY=
 NAZR_METRICS_ADDR=127.0.0.1:9090
 NAZR_POW_BITS=18
+NAZR_PROXY_HASH_TLS=true
+NAZR_PROXY_PRESET=
 NAZR_PROXY_PROTOCOL=false
+NAZR_PROXY_SECRET=
+NAZR_PROXY_SECRET_HEADER=
+NAZR_PROXY_STRIP_HEADERS=
 NAZR_REDIS_URL=
 NAZR_STORE_COMPONENTS=false
 NAZR_STORE_IP=raw

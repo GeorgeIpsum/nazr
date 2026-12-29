@@ -6,7 +6,7 @@ The Terraform module in `deploy/terraform/aws` runs nazr on ECS Fargate behind a
 
 nazr fingerprints the TLS ClientHello (JA4) and the HTTP/2 connection preface, and those only exist on the connection the client opened. The module therefore uses an NLB with plain TCP listeners on 443 and 80, `preserve_client_ip = true`, and `NAZR_TLS_MODE=terminate`: the task terminates TLS itself and sees the client's real address. The NLB forwards 443 to container port 8443 and 80 to 8080, because the image runs as a non-root user (uid 65532) and Fargate does not guarantee it may bind ports below 1024.
 
-**Do not put an ALB, CloudFront, API Gateway or a TLS listener on the NLB in front of it.** Any of these terminates TLS and replaces the client's handshake with its own, so every request would carry the proxy's fingerprint (or none), and the client IP would become the proxy's.
+**Do not put an ALB, CloudFront, API Gateway or a TLS listener on the NLB in front of it.** Any of these terminates TLS and replaces the client's handshake with its own. What is lost is the client's TLS extension, cipher, group and signature-algorithm lists, the HTTP/2 fingerprint and nazr's own JA4, and in `terminate` mode the client IP would become the proxy's. If you need such an edge, [deploy-proxied.md](deploy-proxied.md) describes how to run nazr behind one safely, in `proxied` mode. The NLB passthrough design of this guide is the one that gives the full signal set.
 
 ## Prerequisites
 
