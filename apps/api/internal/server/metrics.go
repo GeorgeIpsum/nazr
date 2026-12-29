@@ -34,6 +34,9 @@ var (
 	edgeRequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nazr_edge_requests_total", Help: "Requests in proxied mode by edge trust (true, false, unchecked).",
 	}, []string{"trusted"})
+	edgeHeaderOrderTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nazr_edge_header_order_total", Help: "Header order source of fingerprinted requests in proxied mode (edge, fallback, sniffed).",
+	}, []string{"source"})
 	listStaleDesc = prometheus.NewDesc("nazr_list_stale",
 		"1 when an intelligence source is not loaded or its last refresh failed.", []string{"source"}, nil)
 )
@@ -61,7 +64,7 @@ func (listStaleCollector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func init() {
-	registry.MustRegister(requestsTotal, requestDuration, parseErrorsTotal, classificationTotal, edgeRequestsTotal,
+	registry.MustRegister(requestsTotal, requestDuration, parseErrorsTotal, classificationTotal, edgeRequestsTotal, edgeHeaderOrderTotal,
 		listStaleCollector{},
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 }

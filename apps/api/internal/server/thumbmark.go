@@ -194,10 +194,10 @@ func marshalJSON(v any) (json.RawMessage, error) {
 
 // serverComponents builds the server-observed components (unfiltered) and
 // returns the JA4 in effect ("" when none). er supplies the edge's JA4 and the
-// effective header order. Whatever is in the map is hashed, returned and
-// stored, so a key is in all three or in none: with NAZR_PROXY_HASH_TLS=false
-// an edge JA4 is only the second result. Every value is a type
-// fingerprint.StableStringify accepts.
+// effective header order. The map is returned and stored as it is, and
+// hashed after the stabilization filter. So before that filter a key is in all
+// three or in none: with NAZR_PROXY_HASH_TLS=false an edge JA4 is only the
+// second result. Every value is a type fingerprint.StableStringify accepts.
 func serverComponents(r *http.Request, view conn.HolderView, er *edgeResult, cfg config.Config, addr netip.Addr, lookup ipintel.Lookup) (map[string]any, string) {
 	sc := map[string]any{}
 	ja4 := ""

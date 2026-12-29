@@ -304,10 +304,10 @@ func TestProxyHashTLSFalse(t *testing.T) {
 func TestWidgetReportEdgeFields(t *testing.T) {
 	// NAZR_PROXY_HASH_TLS=false keeps the JA4 out of the hash, not out of the report or the observation.
 	e := proxiedEnv(t, withInputs, func(c *config.Config) { c.ProxyHashTLS = false })
-	send := func(secret bool, h *conn.Holder) store.WidgetReport {
+	send := func(secret bool, h *conn.Holder, ja4 string) store.WidgetReport {
 		ch, id := mintTestChallenge(t, e, "https://shop.example")
 		r := widgetReportReq(t, e.key, marshal(t, widgetBody(t, e, ch, id)))
-		r.Header.Set("x-ja4", edgeJA4)
+		r.Header.Set("x-ja4", ja4)
 		r.Header.Set("x-edge-addr", "198.51.100.10:46532")
 		if secret {
 			r.Header.Set(edgeSecretHeader, edgeSecretA)
@@ -320,12 +320,18 @@ func TestWidgetReportEdgeFields(t *testing.T) {
 		}
 		return findReport(t, e, id)
 	}
-	if rep := send(true, nil); rep.JA4 != edgeJA4 || rep.ClientPort != 46532 || rep.EdgeTrusted == nil || !*rep.EdgeTrusted {
+	if rep := send(true, nil, edgeJA4); rep.JA4 != edgeJA4 || rep.ClientPort != 46532 || rep.EdgeTrusted == nil || !*rep.EdgeTrusted {
 		t.Fatalf("trusted report: ja4 %q, client_port %d, edge_trusted %v", rep.JA4, rep.ClientPort, rep.EdgeTrusted)
+	}
+	// A malformed JA4 on a trusted report is dropped and counted once.
+	malformed := func() float64 { return metricValue(t, `nazr_fingerprint_parse_errors_total{kind="edge_ja4"}`) }
+	before := malformed()
+	if rep := send(true, nil, "t13d_x"); rep.JA4 != "" || malformed() != before+1 {
+		t.Fatalf("malformed JA4: report ja4 %q, edge_ja4 %v->%v", rep.JA4, before, malformed())
 	}
 	// Not trusted: no edge JA4, and the port of the socket peer, which is being treated as the client.
 	peer := &conn.Holder{PeerAddr: netip.MustParseAddrPort("203.0.113.42:5555")}
-	if rep := send(false, peer); rep.JA4 != "" || rep.ClientPort != 5555 || rep.EdgeTrusted == nil || *rep.EdgeTrusted {
+	if rep := send(false, peer, edgeJA4); rep.JA4 != "" || rep.ClientPort != 5555 || rep.EdgeTrusted == nil || *rep.EdgeTrusted {
 		t.Fatalf("untrusted report: ja4 %q, client_port %d, edge_trusted %v", rep.JA4, rep.ClientPort, rep.EdgeTrusted)
 	}
 
@@ -336,5 +342,36 @@ func TestWidgetReportEdgeFields(t *testing.T) {
 	b.Header.Set("x-edge-addr", "198.51.100.10:46532")
 	if w := e.do(b); w.Code != http.StatusNoContent || len(e.store.obs) != 1 || e.store.obs[0] != [2]string{edgeJA4, "chrome"} {
 		t.Fatalf("beacon: status %d, observations %v, want the edge JA4", w.Code, e.store.obs)
+	}
+}
+
+// The widget half of property 1 of spec section 8.6: with NAZR_PROXY_HASH_TLS=false the edge JA4 is in neither
+// hash of a report and not in its stored components. With the default it is in all of them.
+func TestWidgetReportProxyHashTLS(t *testing.T) {
+	const otherJA4 = "q13d0310h3_55b375c5d22e_cd85d2d88918"
+	for _, hashTLS := range []bool{false, true} {
+		e := proxiedEnv(t, withInputs, func(c *config.Config) { c.ProxyHashTLS, c.StoreComponents = hashTLS, true })
+		send := func(ja4 string) store.WidgetReport {
+			ch, id := mintTestChallenge(t, e, "https://shop.example")
+			r := widgetReportReq(t, e.key, marshal(t, widgetBody(t, e, ch, id)))
+			r.Header.Set(edgeSecretHeader, edgeSecretA)
+			r.Header.Set("x-ja4", ja4)
+			if w := e.do(r); w.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			rep := findReport(t, e, id)
+			var stored map[string]any
+			if err := json.Unmarshal(rep.Components, &stored); err != nil || stored["header"] == nil || (stored["tls"] != nil) != hashTLS {
+				t.Fatalf("hash tls %v: stored components %s: %v", hashTLS, rep.Components, err)
+			}
+			if rep.JA4 != ja4 || rep.Thumbmark == "" || rep.DeviceHash == "" {
+				t.Fatalf("hash tls %v: report ja4 %q, thumbmark %q, device hash %q", hashTLS, rep.JA4, rep.Thumbmark, rep.DeviceHash)
+			}
+			return rep
+		}
+		a, b := send(edgeJA4), send(otherJA4)
+		if (a.Thumbmark == b.Thumbmark) == hashTLS || (a.DeviceHash == b.DeviceHash) == hashTLS {
+			t.Errorf("hash tls %v: thumbmarks %s and %s, device hashes %s and %s", hashTLS, a.Thumbmark, b.Thumbmark, a.DeviceHash, b.DeviceHash)
+		}
 	}
 }

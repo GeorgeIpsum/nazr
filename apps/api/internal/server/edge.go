@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,13 +37,17 @@ type edgeConfig struct {
 	ja3Header        string
 	clientAddrHeader string
 	edgeTLSHeader    string
+	orderHeader      string
+	countHeader      string // read only when orderHeader is set
 
 	// legacy is true when every setting that came with the edge check has its
 	// default. Such a deployment keeps the JA4 read it always had: the first
 	// field line, where any other setup drops a repeated header.
 	legacy bool
 
-	strip stripSet // names that never reach the header order
+	// strip holds the names an edge adds and the secret header's name. They
+	// never reach a header order that nazr reads off the edge's own request.
+	strip stripSet
 }
 
 func newEdgeConfig(cfg config.Config) *edgeConfig {
@@ -58,10 +63,12 @@ func newEdgeConfig(cfg config.Config) *edgeConfig {
 		ja3Header:        cfg.JA3Header,
 		clientAddrHeader: cfg.ClientAddrHeader,
 		edgeTLSHeader:    cfg.EdgeTLSHeader,
+		orderHeader:      cfg.HeaderOrderHeader,
+		countHeader:      cfg.HeaderCountHeader,
 		legacy: cfg.ProxySecretHeader == "" && len(cfg.ProxySecret) == 0 && cfg.JA3Header == "" &&
 			cfg.HeaderOrderHeader == "" && cfg.HeaderCountHeader == "" && cfg.ClientAddrHeader == "" &&
 			cfg.EdgeTLSHeader == "" && len(cfg.ProxyStripHeaders) == 0 && cfg.ProxyHashTLS && cfg.ProxyPreset == "",
-		strip: newStripSet([]string{cfg.ProxySecretHeader}),
+		strip: newStripSet(append([]string{cfg.ProxySecretHeader}, cfg.ProxyStripHeaders...)),
 	}
 	for _, v := range cfg.ProxySecret {
 		ec.secrets = append(ec.secrets, sha256.Sum256([]byte(v)))
@@ -77,6 +84,7 @@ type edgeResult struct {
 	trusted bool           // the configured checks passed; false when !checked
 	peer    netip.AddrPort // the socket peer, unmapped, no zone; zero when unknown
 	order   httpfp.Order   // the effective header order
+	source  string         // where order came from: edge, fallback or sniffed; "" outside proxied mode
 
 	// The validated edge inputs. Each is zero when its header is absent,
 	// disabled, invalid or not usable.
@@ -134,7 +142,7 @@ func (ec *edgeConfig) evaluate(r *http.Request, h *conn.Holder, sniffed []string
 	if er.usable() {
 		ec.readInputs(r, er)
 	}
-	er.order = ec.order(r, sniffed)
+	ec.readOrder(r, er, sniffed)
 	return er
 }
 
@@ -273,19 +281,79 @@ func (ec *edgeConfig) secretMatches(r *http.Request) bool {
 	return match == 1
 }
 
-// order is the sniffed order, or the sorted header names when nothing was
-// sniffed, without the names of the strip set.
-func (ec *edgeConfig) order(r *http.Request, sniffed []string) httpfp.Order {
-	if len(sniffed) == 0 {
-		return httpfp.Order{Names: httpfp.SortedNames(r, ec.strip.has), Exact: true}
+// The values of edgeResult.source.
+const (
+	orderEdge     = "edge"     // the list the edge reported
+	orderFallback = "fallback" // the sorted header names
+	orderSniffed  = "sniffed"  // the edge's own request, as captured
+)
+
+// maxOrderValue is the length in bytes from which a reported header order
+// counts as truncated.
+const maxOrderValue = 7680
+
+// readOrder sets the effective header order of a request in proxied mode. With
+// an order header configured it is the list the edge reports. When that list is
+// not usable, for whatever reason, it is the fallback and edge_order is added
+// to er.errs: one fallback for every reason, so that the thumbmark does not
+// depend on which one it was. Without an order header it is the sniffed order
+// without the strip set, or the fallback when nothing was sniffed.
+func (ec *edgeConfig) readOrder(r *http.Request, er *edgeResult, sniffed []string) {
+	switch {
+	case ec.orderHeader != "":
+		if er.usable() {
+			if names, ok := ec.reportedOrder(r); ok {
+				er.order, er.source = httpfp.Order{Names: names, Exact: true}, orderEdge
+				return
+			}
+		}
+		er.errs = append(er.errs, "edge_order")
+	case len(sniffed) > 0:
+		names := make([]string, 0, len(sniffed))
+		for _, n := range sniffed {
+			if !ec.strip.has(n) {
+				names = append(names, n)
+			}
+		}
+		er.order, er.source = httpfp.Order{Names: names, Exact: true}, orderSniffed
+		return
 	}
-	names := make([]string, 0, len(sniffed))
-	for _, n := range sniffed {
-		if !ec.strip.has(n) {
-			names = append(names, n)
+	er.order, er.source = httpfp.Order{Names: httpfp.SortedNames(r, ec.strip.has), Exact: true}, orderFallback
+}
+
+// reportedOrder returns the header names the edge reports, lowercase and in
+// the viewer's order, and whether the report is present, whole and names at
+// least one header. Only the secret header's name is removed: the list is what
+// the viewer sent, so the strip set does not apply to it.
+func (ec *edgeConfig) reportedOrder(r *http.Request) ([]string, bool) {
+	lines := headerLines(r, ec.orderHeader)
+	if len(lines) != 1 || len(lines[0]) >= maxOrderValue {
+		return nil, false
+	}
+	var names []string
+	for n := range strings.SplitSeq(lines[0], ":") {
+		if n = strings.TrimSpace(n); n != "" {
+			names = append(names, strings.ToLower(n))
 		}
 	}
-	return httpfp.Order{Names: names, Exact: true}
+	if len(names) == 0 || (ec.countHeader != "" && !countIs(headerLines(r, ec.countHeader), len(names))) {
+		return nil, false
+	}
+	return slices.DeleteFunc(names, func(n string) bool { return strings.EqualFold(n, ec.secretHeader) }), true
+}
+
+// countIs reports whether the field lines of a count header are exactly one,
+// of 1 to 6 ASCII digits, and give the number n.
+func countIs(lines []string, n int) bool {
+	if len(lines) != 1 {
+		return false
+	}
+	v := strings.TrimSpace(lines[0])
+	if len(v) < 1 || len(v) > 6 || strings.Trim(v, "0123456789") != "" {
+		return false
+	}
+	got, err := strconv.Atoi(v)
+	return err == nil && got == n
 }
 
 // stripSet is a set of header names and name prefixes, all lowercase.
@@ -347,10 +415,14 @@ func (s *server) edgeFor(r *http.Request) *edgeResult {
 	return s.edgeCfg.evaluate(r, holderFromContext(r.Context()), requestOrder(r))
 }
 
-// countEdge counts the edge inputs of a request that failed validation. It
-// logs nothing: a caller can force these at will, and an edge header value
-// must not reach a log.
+// countEdge counts, for a request whose header component is built, the source
+// of its header order and the edge inputs that failed validation. It logs
+// nothing: a caller can force these at will, and an edge header value must not
+// reach a log.
 func (s *server) countEdge(er *edgeResult) {
+	if er.source != "" {
+		edgeHeaderOrderTotal.WithLabelValues(er.source).Inc()
+	}
 	for _, kind := range er.errs {
 		parseErrorsTotal.WithLabelValues(kind).Inc()
 	}
