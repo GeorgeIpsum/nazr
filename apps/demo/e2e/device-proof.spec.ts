@@ -68,8 +68,9 @@ test("a second call refreshes the token", async ({ page }) => {
   expect(second.payload.fp).toBe(first.payload.fp);
   expect(second.payload.vid).toBe(first.payload.vid);
   expect(second.payload.bind).toBe("e2e-bind-2");
-  // "fp" where the browser denies the third-party frame its storage.
-  expect(["ticket", "fp"]).toContain(second.payload.vsrc);
+  // This suite runs only Chromium, where the frame can store its ticket. Another
+  // browser project may need to accept "fp" too.
+  expect(second.payload.vsrc).toBe("ticket");
 });
 
 test("siteverify returns the same identifiers", async ({ page }) => {
