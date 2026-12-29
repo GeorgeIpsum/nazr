@@ -255,3 +255,43 @@ func TestSignTooLong(t *testing.T) {
 		t.Fatalf("token is %d bytes, want at most 1280", len(tok))
 	}
 }
+
+// The published ceiling is exact. With a 22-character kid, as Generate makes,
+// one more hostname byte takes the token from 1280 to 1281 bytes.
+func TestSignLengthBoundary(t *testing.T) {
+	priv, kid := rfcKey(t), strings.Repeat("k", 22)
+	claims := func(hostname int) Claims {
+		return Claims{Issuer: "https://nazr.example", Audience: "key", ID: "01HXABCDEFGHJKMNPQRSTVWXYZ",
+			IssuedAt: 1_700_000_000, Expires: 1_700_000_300, Hostname: strings.Repeat("h", hostname), Verdict: "pass"}
+	}
+	// tokenLen is the length of the token for c, also when Sign refuses it.
+	tokenLen := func(c Claims) int {
+		h, err := json.Marshal(header{Alg: algES256, Kid: kid, Typ: "JWT"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return enc.EncodedLen(len(h)) + 1 + enc.EncodedLen(len(p)) + 1 + enc.EncodedLen(2*coordLen)
+	}
+	const longest = 693 // hostname bytes
+
+	c := claims(longest)
+	if n := tokenLen(c); n != 1280 {
+		t.Fatalf("the longest token is %d bytes, want 1280", n)
+	}
+	tok, err := Sign(priv, kid, c)
+	if err != nil || len(tok) != 1280 {
+		t.Fatalf("got %d bytes, %v, want 1280 bytes", len(tok), err)
+	}
+
+	c = claims(longest + 1)
+	if n := tokenLen(c); n != 1281 {
+		t.Fatalf("the refused token is %d bytes, want 1281", n)
+	}
+	if tok, err := Sign(priv, kid, c); !errors.Is(err, ErrTokenTooLong) || tok != "" {
+		t.Fatalf("got %q, %v, want %v", tok, err, ErrTokenTooLong)
+	}
+}

@@ -11,6 +11,9 @@ import (
 	"github.com/oklog/ulid/v2"
 )
 
+// visitorTimeout is short: the visitor is optional, and getDeviceProof gives up on the whole report after 10 s.
+const visitorTimeout = 2 * time.Second
+
 // issueWidgetToken completes out, a passing outcome whose report ch.ID is
 // stored: it resolves the frame visitor of out.Fingerprint, signs the token
 // and, when there is one, names the visitor and adds a fresh ticket. ticket is
@@ -37,7 +40,7 @@ func (s *server) resolveWidgetVisitor(ctx context.Context, keyID, reportID, devi
 	if deviceHash == "" {
 		return store.WidgetVisitor{}
 	}
-	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), visitorTimeout)
 	defer cancel()
 	v, err := s.Store.ResolveWidgetVisitor(sctx, store.WidgetVisitorInput{
 		KeyID: keyID, ReportID: reportID, DeviceHash: deviceHash, TicketVisitorID: s.ticketVisitor(keyID, ticket, now),

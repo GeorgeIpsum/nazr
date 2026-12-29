@@ -41,7 +41,8 @@ type Key struct {
 }
 
 // Generate creates a new P-256 signing key, a random 22-character kid and a
-// 32-byte challenge HMAC secret, ready to store. It activates at now.
+// 32-byte HMAC secret, which signs challenges and continuity tickets, ready to
+// store. It activates at now.
 func Generate(now time.Time) (store.SigningKey, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

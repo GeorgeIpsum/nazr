@@ -42,8 +42,9 @@ var secretFormat = regexp.MustCompile(`^nzs_[a-z2-7]{52}$`)
 // siteverifyResponse is the verification result for a spent token: success,
 // or remoteip-mismatch, which keeps the rest so the host can decide. hostname
 // and signals are always present; correlation is absent when it could not be
-// computed. The device fields equal the token's fp, vid, vsrc and bind claims
-// and are absent when the report has none.
+// computed. The device fields normally equal the token's fp, vid, vsrc and bind
+// claims and are absent when the report has none. The report can hold a visitor
+// the token lacks, when its commit succeeded but the acknowledgement timed out.
 type siteverifyResponse struct {
 	Success        bool                `json:"success"`
 	ChallengeTS    string              `json:"challenge_ts,omitempty"`
