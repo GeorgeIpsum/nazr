@@ -299,14 +299,17 @@ func TestStripSet(t *testing.T) {
 	}
 }
 
-func TestBeaconUntrustedUsesSocketPeer(t *testing.T) {
+func TestBeaconUntrustedNotRecorded(t *testing.T) {
 	e := proxiedEnv(t, withSecrets(edgeSecretA))
-	send := func() {
+	send := func(secret ...string) {
 		body := `{"ua":"` + chromeUA + `","thumbmark":"abc","ja4":"t13d_body"}`
 		r := httptest.NewRequest(http.MethodPost, "/beacon", strings.NewReader(body))
 		r.RemoteAddr = "198.51.100.7:1000"
 		r.Header.Set("X-Forwarded-For", "192.0.2.1")
 		r.Header.Set("x-ja4", edgeJA4)
+		for _, v := range secret {
+			r.Header.Set(edgeSecretHeader, v)
+		}
 		if w := e.do(r); w.Code != http.StatusNoContent {
 			t.Fatalf("status %d", w.Code)
 		}
@@ -317,11 +320,16 @@ func TestBeaconUntrustedUsesSocketPeer(t *testing.T) {
 	if len(e.store.obs) != 0 {
 		t.Fatalf("an untrusted beacon was matched by its claimed address: %v", e.store.obs)
 	}
-	// With an event from the socket peer it is recorded, with the body's JA4 and not the forged header's.
+	// With an event from the socket peer it is still not recorded: nothing vouches for the body's JA4.
 	seedEvent(e, "198.51.100.7", "abc", testNow)
 	send()
-	if len(e.store.obs) != 1 || e.store.obs[0] != [2]string{"t13d_body", "chrome"} {
-		t.Fatalf("obs %v", e.store.obs)
+	if len(e.store.obs) != 0 {
+		t.Fatalf("an untrusted beacon was recorded: %v", e.store.obs)
+	}
+	// The same beacon through the edge is recorded, with the edge's JA4 and the claimed address.
+	send(edgeSecretA)
+	if len(e.store.obs) != 1 || e.store.obs[0] != [2]string{edgeJA4, "chrome"} {
+		t.Fatalf("trusted beacon: obs %v", e.store.obs)
 	}
 }
 

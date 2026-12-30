@@ -187,7 +187,7 @@ X-Request-Id: 01M5J6QGD433NP49SECAYZD7JR
 
 Body: `{"ua": "", "thumbmark": "", "ja4": "", "ja4_source": ""}`, sent with `sendBeacon` or a no-cors fetch as `text/plain`. The route is unauthenticated because `sendBeacon` cannot set headers, so it is rate limited per client IP at `NAZR_DEFAULT_RATE_LIMIT`.
 
-The server records one `ua_ja4_observations` row: the JA4 is taken from the live connection (terminate mode) or from `NAZR_JA4_HEADER` (proxied mode, on an edge-trusted request or when no edge check is configured) when present, otherwise from the body, and the UA family is parsed from `ua`. The row is recorded only when the same client IP made a `/thumbmark` request that produced the body's `thumbmark` within the last 10 minutes; otherwise, and for a malformed body, the beacon is ignored. The answer is 204, or 429 with `Retry-After` when limited.
+The server records one `ua_ja4_observations` row: the JA4 is taken from the live connection (terminate mode) or from `NAZR_JA4_HEADER` (proxied mode, on an edge-trusted request or when no edge check is configured) when present, otherwise from the body, and the UA family is parsed from `ua`. The row is recorded only when the same client IP made a `/thumbmark` request that produced the body's `thumbmark` within the last 10 minutes; otherwise, for a malformed body, and for a request that fails the edge check, the beacon is ignored. The answer is 204, or 429 with `Retry-After` when limited.
 
 Because the route is unauthenticated, observations can still be seeded by a client that also calls `/thumbmark`; see the warning in [signals.md](signals.md#ua_tls_mismatch-and-the-ja4-corpus).
 

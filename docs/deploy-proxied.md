@@ -243,7 +243,7 @@ Do not attach a function to nazr's paths that adds, removes or rewrites request 
 
 - **The JA4 is not in the thumbmark.** Under the preset nazr stores the edge's JA4 on the event and the widget report and uses it for classification, but the response has no `tls` component. A browser that resumes a TLS session can send a different handshake, so the edge's JA4 is not assumed to be one value per browser.
 - **`correlation.ja4_match` is unreliable.** The widget report and the `/thumbmark` call can carry different JA4 values for one browser. Do not reject a visit in [siteverify](widget.md#siteverify) because it is `false`. The `ja4_mismatch` count of the admin summary is affected in the same way.
-- **`ua_tls_mismatch` needs `NAZR_JA4DB_URL`.** nazr learns JA4 values from beacons and asks for one only when a request has no JA4. Behind an edge that always sends one, trusted requests are not asked, so little reaches that table, and what does can come from callers that go around the edge. Rely on the external database for the signal. See [signals.md](signals.md#ua_tls_mismatch-and-the-ja4-corpus).
+- **`ua_tls_mismatch` needs `NAZR_JA4DB_URL`.** nazr learns JA4 values from beacons and asks for one only when a request has no JA4. Behind an edge that always sends one, trusted requests are not asked, and a beacon that fails the edge check is not recorded, so little reaches that table. Rely on the external database for the signal. See [signals.md](signals.md#ua_tls_mismatch-and-the-ja4-corpus).
 
 ## Continuity
 

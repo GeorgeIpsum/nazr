@@ -29,7 +29,8 @@ type beaconBody struct {
 // sendBeacon (no custom headers), so it is unauthenticated and rate limited
 // per client IP at NAZR_DEFAULT_RATE_LIMIT. To make seeding the corpus
 // harder, an observation is recorded only when the same client IP produced a
-// /thumbmark event with the body's thumbmark in the last 10 minutes.
+// /thumbmark event with the body's thumbmark in the last 10 minutes, and
+// never for a request that failed the edge check.
 // Malformed or unmatched bodies are ignored: the answer is 204 unless the
 // limiter rejects the request (429).
 func (s *server) handleBeacon(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +63,7 @@ func (s *server) handleBeacon(w http.ResponseWriter, r *http.Request) {
 		ja4 = strings.TrimSpace(b.JA4)
 	}
 	tm := strings.TrimSpace(b.Thumbmark)
-	if ja4 != "" && strings.TrimSpace(b.UA) != "" && tm != "" && addr.IsValid() {
+	if !er.untrusted() && ja4 != "" && strings.TrimSpace(b.UA) != "" && tm != "" && addr.IsValid() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 		defer cancel()
 		now := s.Now().UTC()
