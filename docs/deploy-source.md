@@ -6,7 +6,7 @@ Prerequisites: Node 26 with pnpm 10, Go 1.26, and PostgreSQL. With [mise](https:
 
 ```bash
 docker run -d --name nazr-pg -p 127.0.0.1:5432:5432 \
-  -e POSTGRES_USER=nazr -e POSTGRES_PASSWORD=nazr -e POSTGRES_DB=nazr postgres:17-alpine
+  -e POSTGRES_USER=nazr -e POSTGRES_PASSWORD=nazr -e POSTGRES_DB=nazr postgres:19-alpine
 export NAZR_DATABASE_URL='postgres://nazr:nazr@127.0.0.1:5432/nazr?sslmode=disable'
 ```
 

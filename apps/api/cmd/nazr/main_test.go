@@ -41,7 +41,7 @@ func runMain(m *testing.M) (code int) {
 			code = m.Run()
 		}
 	}()
-	ctr, err := tcpg.Run(ctx, "postgres:17-alpine",
+	ctr, err := tcpg.Run(ctx, "postgres:19-alpine",
 		tcpg.WithDatabase("postgres"), tcpg.WithUsername("postgres"), tcpg.WithPassword("nazr"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").
 			WithOccurrence(2).WithStartupTimeout(90*time.Second)))
