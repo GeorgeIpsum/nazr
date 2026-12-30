@@ -12,9 +12,13 @@ function setCurrentScript(attrs: Record<string, string> = {}): HTMLScriptElement
   return script;
 }
 
+// Captured once: a test can mount twice, and spying on the spy would make the
+// second mount's "original" the first mount's mock.
+const attachShadow = Element.prototype.attachShadow;
+
 function captureShadowRoots(): ShadowRoot[] {
   const roots: ShadowRoot[] = [];
-  const original = Element.prototype.attachShadow;
+  const original = attachShadow;
   vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (
     this: Element,
     init: ShadowRootInit,
