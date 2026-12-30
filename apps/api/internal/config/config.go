@@ -206,7 +206,8 @@ func (c Config) Validate() error {
 	if slices.ContainsFunc(c.ProxySecret, func(s string) bool { return utf8.RuneCountInString(s) < minProxySecretLen }) {
 		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET: each value must have at least %d characters", minProxySecretLen))
 	}
-	if secretHeader != "" && !isToken(secretHeader) {
+	// The name is checked as written: lowercasing folds a few non-ASCII letters to ASCII ones.
+	if secretHeader != "" && !isToken(strings.TrimSpace(c.ProxySecretHeader)) {
 		// The value is not echoed: a whole "name: secret" line may have been pasted.
 		errs = append(errs, errors.New("NAZR_PROXY_SECRET_HEADER: not a valid HTTP header name"))
 	} else if secretHeader != "" && c.secretHeaderTaken(secretHeader) {

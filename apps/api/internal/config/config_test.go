@@ -402,6 +402,7 @@ func TestValidateProxySecretHeaderToken(t *testing.T) {
 	}
 	for _, name := range []string{"x origin verify", "x-origin-verify:", "x-origin\tverify", "x-origin-verify\x00", "x-origin-vérify", "x/origin", "(x-origin)",
 		"x,origin", `"x-origin"`, "x@origin", "[x]", "{x}", "x=y", "x;y", "x\x7f",
+		"x-or\u0130gin-verify", "x-\u212Aey", // letters that lowercasing folds to ASCII
 		"x-origin-verify: " + value} { // the whole header line pasted as the name
 		err := validate(name)
 		if err == nil || !strings.Contains(err.Error(), "NAZR_PROXY_SECRET_HEADER") {
