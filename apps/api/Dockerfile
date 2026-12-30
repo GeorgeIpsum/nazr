@@ -4,7 +4,9 @@
 FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
 ARG VERSION=dev
 ARG TARGETOS TARGETARCH
-ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly GOWORK=off
+# http2legacy: from Go 1.27 on, x/net/http2 without this tag hands HTTP/2 to
+# net/http, which bypasses the frame tee and loses the h2 fingerprint.
+ENV CGO_ENABLED=0 GOFLAGS="-mod=readonly -tags=http2legacy" GOWORK=off
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

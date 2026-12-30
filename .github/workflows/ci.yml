@@ -61,7 +61,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      GOFLAGS: -mod=readonly
+      GOFLAGS: -mod=readonly -tags=http2legacy
       NAZR_TEST_REQUIRE_DB: "1"
       NAZR_TEST_DATABASE_URL: postgres://nazr:nazr@localhost:5432/nazr?sslmode=disable
     steps:
