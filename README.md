@@ -49,6 +49,7 @@ The API is at `https://localhost` with a self-signed certificate (use `curl -k`)
 
 - [Docker Compose](docs/deploy-compose.md): single host, self-signed or ACME certificate, optional Redis
 - [AWS (Terraform)](docs/deploy-aws.md): NLB TCP passthrough, ECS Fargate, RDS, ACME ([module README](deploy/terraform/aws/README.md))
+- [SST or Pulumi](docs/deploy-sst.md): the published image on ECS Fargate from an SST v3 app or a plain Pulumi program
 - [Behind a CDN](docs/deploy-proxied.md): proxied mode behind an edge that terminates TLS, with a reduced signal set
 - [From source](docs/deploy-source.md): Postgres prerequisite, local `plain` mode, a single VM with ACME
 
