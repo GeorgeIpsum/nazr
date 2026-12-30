@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The build stage runs on the builder's own platform and cross-compiles (pure
 # Go, CGO off), so multi-arch release builds do not run the compiler under QEMU.
-FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS build
 ARG VERSION=dev
 ARG TARGETOS TARGETARCH
 # http2legacy: from Go 1.27 on, x/net/http2 without this tag hands HTTP/2 to
