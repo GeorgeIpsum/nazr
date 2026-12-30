@@ -134,6 +134,11 @@ jobs:
           # Keep the stack so the logs step has something to show; Tear down cleans up.
           KEEP: "1"
         run: bash deploy/compose/smoke.sh
+      # A runner sometimes already holds a port the stack publishes (443 so far).
+      # Rerun the job with debug logging on to see which process it is.
+      - name: Listening sockets on failure (debug logging only)
+        if: failure() && runner.debug == '1'
+        run: sudo ss -ltnp || true
       - name: Compose logs on failure
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml --profile redis logs --no-color || true
