@@ -109,6 +109,48 @@ func TestEdgeOrder(t *testing.T) {
 	}
 }
 
+// The names of the configured order and count headers are stripped without
+// being listed, so the sorted fallback does not depend on which of them arrived.
+func TestEdgeOrderHeaderNamesAlwaysStripped(t *testing.T) {
+	req := func(order, count string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "203.0.113.42:5555"
+		r.Header.Set("User-Agent", "ua")
+		r.Header.Set("Accept", "*/*")
+		r.Header.Set(edgeSecretHeader, edgeSecretA)
+		if order != "" {
+			r.Header.Set("x-viewer-order", order)
+		}
+		if count != "" {
+			r.Header.Set("x-viewer-count", count)
+		}
+		return r
+	}
+	cfg := defaultConfig(t)
+	cfg.TLSMode = "proxied"
+	withOrder(&cfg)
+	cfg.ProxyStripHeaders = nil // nothing listed by the operator
+	ec := newEdgeConfig(cfg)
+	want := []string{"Accept", "User-Agent"}
+	for name, r := range map[string]*http.Request{
+		"both absent":    req("", ""),
+		"count mismatch": req("Host:Accept", "5"),
+		"count absent":   req("Host:Accept", ""),
+		"order absent":   req("", "2"),
+	} {
+		if er := ec.evaluate(r, nil, nil); er.source != "fallback" || !slices.Equal(er.order.Names, want) {
+			t.Fatalf("%s: source %q order %v, want fallback %v", name, er.source, er.order.Names, want)
+		}
+	}
+
+	// The count header's name is stripped from a sniffed order when only it is configured.
+	cfg.HeaderOrderHeader = ""
+	sniffed := []string{"host", "x-viewer-count", "user-agent", "accept"}
+	if er := newEdgeConfig(cfg).evaluate(req("", "3"), nil, sniffed); er.source != "sniffed" || !slices.Equal(er.order.Names, []string{"host", "user-agent", "accept"}) {
+		t.Fatalf("sniffed: source %q order %v", er.source, er.order.Names)
+	}
+}
+
 // With no strip list, no secret and no order header, proxied mode gives today's order byte for byte.
 func TestEdgeOrderLegacyUnchanged(t *testing.T) {
 	cfg := defaultConfig(t)

@@ -45,8 +45,9 @@ type edgeConfig struct {
 	// field line, where any other setup drops a repeated header.
 	legacy bool
 
-	// strip holds the names an edge adds and the secret header's name. They
-	// never reach a header order that nazr reads off the edge's own request.
+	// strip holds the names an edge adds, the secret header's name and the
+	// names of the configured order and count headers. They never reach a
+	// header order that nazr reads off the edge's own request.
 	strip stripSet
 }
 
@@ -68,7 +69,7 @@ func newEdgeConfig(cfg config.Config) *edgeConfig {
 		legacy: cfg.ProxySecretHeader == "" && len(cfg.ProxySecret) == 0 && cfg.JA3Header == "" &&
 			cfg.HeaderOrderHeader == "" && cfg.HeaderCountHeader == "" && cfg.ClientAddrHeader == "" &&
 			cfg.EdgeTLSHeader == "" && len(cfg.ProxyStripHeaders) == 0 && cfg.ProxyHashTLS && cfg.ProxyPreset == "",
-		strip: newStripSet(append([]string{cfg.ProxySecretHeader}, cfg.ProxyStripHeaders...)),
+		strip: newStripSet(append([]string{cfg.ProxySecretHeader, cfg.HeaderOrderHeader, cfg.HeaderCountHeader}, cfg.ProxyStripHeaders...)),
 	}
 	for _, v := range cfg.ProxySecret {
 		ec.secrets = append(ec.secrets, sha256.Sum256([]byte(v)))
