@@ -17,7 +17,7 @@ pnpm lint:biome      # Biome on workspace sources, root files and .github (docs/
 pnpm typecheck       # builds dependency packages first (turbo ^build)
 pnpm test
 pnpm build
-pnpm smoke:compose   # runs 21 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
+pnpm smoke:compose   # runs 29 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
 ```
 
 Single tests:
@@ -60,7 +60,7 @@ Component keys and option names are wire format. The stock `@thumbmarkjs/thumbma
 `conn` peeks the TLS ClientHello before the handshake and tees HTTP/2 frames via `TLSNextProto["h2"]`. It also parses PROXY protocol v2 and records per-request header order in a `Holder`. `tlsfp`, `h2fp` and `httpfp` turn those bytes into fingerprints. `NAZR_TLS_MODE` decides what is observable:
 
 - **`terminate`** captures everything.
-- **`proxied`** reads JA4 from the `x-ja4` header.
+- **`proxied`** reads JA4 from the `x-ja4` header on an edge-trusted request (`internal/server/edge.go`).
 - **`plain`** is HTTP/1.1 only, for local development and tests.
 
 HTTP/1.1 over TLS has no header order. `classify` (with `ua`) applies the rule table from the design spec. `ipintel` refreshes MaxMind, Apple Private Relay, Tor and datacenter/VPN lists in the background with backoff. `visitor` and `store` (pgx + goose migrations, advisory locks) resolve visitor ids and record events. `auth` handles API keys (`nzr_` prefix, SHA-256 at rest, optional origin scoping) and rate limiting with Redis or memory, failing open. `cmd/nazr` is the single binary: `serve`, `migrate`, `keys create|list|revoke|secret-rotate`, `signing rotate|list`, `lists refresh`, `version`. All configuration is `NAZR_*` environment variables (`internal/config`, documented in `docs/configuration.md`).
@@ -72,6 +72,7 @@ Don't "fix" these without reading the spec:
 - **TLS session tickets are disabled.** Resumed handshakes change JA4.
 - **`tls.extensions` are sorted.**
 - **JA3 is event-only.** It is not in the hash.
+- **Under the `cloudfront` preset the edge JA4 is not in the hash** (`NAZR_PROXY_HASH_TLS=false`). An edge resumes TLS sessions and its JA4 is not assumed to be one value per browser. The preset's value does not change after release; a deployment opts in by setting the variable.
 - **FoxIO-licensed methods are behind a build-time feature flag and are not part of the public build.** Every JA4+ method except JA4 (JA4H, JA4T and the rest) is under the FoxIO License 1.1. In nazr these methods are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The flag and the code behind it are not on `main`: they belong to the unpublished branch `ja4plus`. JA4H was removed from `main`: the `header` component has no `ja4h`, and `events.ja4h` is an unused column that new rows leave empty. Do not add JA4H, JA4T or any other JA4+ method except JA4 to `main`, and do not add a build tag, a setting, a stub or test vectors for one. A document on `main` that names one of these methods says the same in these words (`docs/superpowers/specs/2026-12-25-ja4plus-architecture-design.md`, sections 7.6 and 22).
 - **The frame's device hash is a second hash.** It is the widget report hashed with `private`, `iframe` and `vpn`, so it leaves out the client address. It is stored beside the thumbmark (`widget_reports.device_hash`, the token's `fp`) and never replaces it.
 - **The beacon records UA↔JA4 only when the thumbmark matches a recent event** from the same IP hash.
