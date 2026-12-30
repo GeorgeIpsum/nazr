@@ -362,7 +362,7 @@ post
 
 The first `post` carries the secret, so it is trusted and prints the supplied address, `"198.51.100.10"`. The second does not. It is untrusted and prints the socket peer, usually the address of the Docker network's gateway.
 
-Remove the stack and its data in the same shell:
+Remove the stack and its data in the same shell. The override belongs to the same Compose project as the normal stack, so this also removes a normal Compose deployment on this machine and its database:
 
 ```bash
 dc down -v

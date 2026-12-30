@@ -126,7 +126,7 @@ check_api() {
 check_api base
 
 echo "--- redis pass ---"
-NAZR_REDIS_URL=redis://redis:6379 "${COMPOSE[@]}" --profile redis up -d >/dev/null 2>&1
+out=$(NAZR_REDIS_URL=redis://redis:6379 "${COMPOSE[@]}" --profile redis up -d 2>&1) || fail "[redis] could not start the redis pass: $out"
 check_api redis
 keys=$("${COMPOSE[@]}" exec -T redis redis-cli dbsize | tr -dc '0-9')
 [ "${keys:-0}" -ge 1 ] || fail "[redis] redis dbsize is ${keys:-empty}, expected >= 1"
