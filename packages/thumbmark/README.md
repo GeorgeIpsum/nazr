@@ -2,13 +2,16 @@
 
 A self-hostable browser fingerprinting client. It is a fork of
 [ThumbmarkJS](https://github.com/thumbmarkjs/thumbmarkjs) v1.12.0 that talks to a
-nazr API instead of the hosted ThumbmarkJS service.
+nazr API when `api_endpoint` names one. The default endpoints are upstream's, the
+hosted ThumbmarkJS service (see Usage).
 
 ## Attribution
 
 This package is derived from ThumbmarkJS by Ilkka Peltola, released under the MIT
 license. The original license text is kept in [LICENSE.upstream](./LICENSE.upstream).
 The upstream tag this fork is based on is recorded in [UPSTREAM](./UPSTREAM).
+[NOTICE](./NOTICE) says which files come from upstream and which nazr added or
+changed (see License).
 
 ## Install
 
@@ -36,6 +39,13 @@ When `api_endpoint` is set, the thumbmark URL is `<api_endpoint>/thumbmark`, the
 log URL is `<api_endpoint>/log` and the beacon URL is `<api_endpoint>/beacon`. A
 trailing slash on `api_endpoint` is ignored. A path in `api_endpoint` is used
 verbatim as the thumbmark URL, with `/log` and `/beacon` appended to it.
+
+**Always set `api_endpoint`.** The fork keeps upstream's defaults. Without
+`api_endpoint`, a client that has an `api_key` or `simple_request` posts its
+components to `https://api.thumbmarkjs.com/thumbmark`, the hosted ThumbmarkJS
+service, and not to a nazr server. The log URL then defaults to
+`https://api.thumbmarkjs.com/log` (used only when `logging` is on, which is off
+by default) and the beacon URL to `https://collect.thumbmarkjs.com/beacon`.
 
 ## Canvas probe
 
@@ -88,6 +98,12 @@ runs under a `script-src 'self'` Content Security Policy, and is roughly 10x
 larger gzipped. Options live in `scripts/obfuscate.mjs`; `e2e/obfuscated-umd.spec.ts`
 checks equivalence, CSP and that literals are hidden.
 
+Under a policy without `'unsafe-eval'` the debugger trap's one `Function` call is
+blocked at load. The bundle catches the error and still computes the thumbmark,
+and the browser raises one `script-src` violation per page load, which a host
+that collects CSP reports will receive. This is accepted behaviour of the
+obfuscator's `debugProtection` option, which stays on.
+
 Component keys stay readable in the UMD build. The obfuscator will not move the
 keys of an object whose values contain arrow functions, and the keys are sent in
 plain JSON on every request regardless.
@@ -125,5 +141,19 @@ this package, so upstream fixes can be reviewed and ported.
 
 ## License
 
-The fork's own additions are licensed under the repository's GPL-3.0. Upstream-derived
-code remains MIT, see [LICENSE.upstream](./LICENSE.upstream).
+The package's `license` field is `GPL-3.0-only AND MIT`. Upstream-derived code
+remains MIT, see [LICENSE.upstream](./LICENSE.upstream). The fork's own additions
+and changes are under the repository's GPL-3.0, and the package as a whole is
+distributed under it. [NOTICE](./NOTICE) lists which files are which.
+
+The npm tarball contains `LICENSE` (the GPL-3.0 text), `LICENSE.upstream`,
+`NOTICE`, `UPSTREAM`, this README, `dist/` and `src/` without the unit tests.
+`LICENSE` is not checked in here: the `prepack` script (`scripts/prepack.mjs`)
+copies it from the repository root, so there is one copy of the text in the
+repository. The same script stops `npm pack`, `pnpm pack` and both `publish`
+commands when `LICENSE.upstream`, `NOTICE`, `UPSTREAM`, this README or a built
+file is missing. The bundles in `dist/` carry no licence header of their own.
+
+`dist/thumbmark.umd.js` also holds helper code that javascript-obfuscator
+(BSD-2-Clause) writes into the file it obfuscates. `NOTICE` section 4 reproduces
+that licence text.
