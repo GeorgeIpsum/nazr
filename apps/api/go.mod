@@ -4,10 +4,10 @@ go 1.26.12
 
 require (
 	github.com/caarlos0/env/v11 v11.4.2
-	github.com/gaissmai/bart v0.31.2
+	github.com/gaissmai/bart v0.31.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/oklog/ulid/v2 v2.1.2
-	github.com/oschwald/maxminddb-golang/v2 v2.10.0
+	github.com/oschwald/maxminddb-golang/v2 v2.10.1
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
