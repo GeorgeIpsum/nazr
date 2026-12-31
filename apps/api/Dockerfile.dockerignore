@@ -1,0 +1,21 @@
+# The build context is the repository root (docker build -f apps/api/Dockerfile .),
+# so that the image can carry LICENSE, NOTICE and the ThumbmarkJS notice.
+# BuildKit reads this file, named after the Dockerfile, in place of a
+# .dockerignore at the context root. Everything is left out except the paths
+# the Dockerfile copies.
+*
+!LICENSE
+!NOTICE
+!packages/thumbmark/LICENSE.upstream
+!apps/api
+apps/api/bin
+apps/api/.data
+apps/api/testdata
+apps/api/node_modules
+apps/api/.turbo
+# Local files that are never part of a build (the repository's .gitignore
+# keeps them out of git as well).
+apps/api/**/.env*
+apps/api/**/*.pem
+apps/api/**/*.key
+**/.DS_Store
