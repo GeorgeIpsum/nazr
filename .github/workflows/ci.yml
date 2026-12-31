@@ -60,10 +60,21 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The image the compose stack runs; the auth tests need Redis 7 or later.
+      redis:
+        image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       GOFLAGS: -mod=readonly -tags=http2legacy
       NAZR_TEST_REQUIRE_DB: "1"
       NAZR_TEST_DATABASE_URL: postgres://nazr:nazr@localhost:5432/nazr?sslmode=disable
+      NAZR_TEST_REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -91,6 +102,19 @@ jobs:
         run: go tool govulncheck ./...
       - run: go test -race ./...
         working-directory: apps/api
+      # Ten seconds per target: a smoke run of the parsers that read bytes
+      # from a peer, not a search. The seeds already ran in the step above.
+      # A failing input is printed, since the runner's copy of it is lost: save
+      # it under internal/conn/testdata/fuzz/<target>/ to reproduce.
+      - name: Fuzz the connection parsers briefly
+        working-directory: apps/api
+        run: |
+          for target in FuzzProxyV2 FuzzH1Sniff FuzzH2Tee; do
+            if ! go test -run '^$' -fuzz "^${target}\$" -fuzztime 10s ./internal/conn; then
+              find internal/conn/testdata/fuzz -type f -print -exec cat {} \; 2>/dev/null || true
+              exit 1
+            fi
+          done
 
   fixtures:
     name: fixtures
@@ -127,8 +151,29 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build --filter=@nazr/widget
       - run: pnpm --filter @nazr/api sync-widget
+      - name: The example env file lists every variable
+        run: bash deploy/compose/check-env-example.sh
+      # The smoke test starts the plain and proxied overrides; compose.ghcr.yml is only rendered here.
+      - name: Compose files and overrides render
+        run: bash deploy/compose/check-overrides.sh
       - name: Build and start the stack
         run: docker compose -f deploy/compose/docker-compose.yml up -d --build
+      # The image has no shell: copy /licenses out of a stopped container.
+      - name: The image carries its licence files
+        run: |
+          set -euo pipefail
+          cid=$(docker create nazr-api:dev)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid:/licenses" "$RUNNER_TEMP/licenses"
+          for f in LICENSE NOTICE thumbmark/LICENSE.upstream go/LICENSE; do
+            test -s "$RUNNER_TEMP/licenses/$f" || { echo "::error::/licenses/$f is missing from the image"; exit 1; }
+          done
+          cmp LICENSE "$RUNNER_TEMP/licenses/LICENSE"
+          cmp NOTICE "$RUNNER_TEMP/licenses/NOTICE"
+          # Go modules linked into the binary, and the npm packages in the widget synced above.
+          for d in gomod npm; do
+            test -n "$(find "$RUNNER_TEMP/licenses/$d" -type f | head -n 1)" || { echo "::error::/licenses/$d is empty or missing"; exit 1; }
+          done
       - name: Smoke test
         env:
           # Keep the stack so the logs step has something to show; Tear down cleans up.
@@ -184,15 +229,16 @@ jobs:
       - run: pnpm build --filter=@nazr/widget
       - run: pnpm --filter @nazr/demo build
       - run: pnpm --filter @nazr/api build
-      - run: pnpm --filter @nazr/demo exec playwright install --with-deps chromium
+      - run: pnpm --filter @nazr/demo exec playwright install --with-deps chromium firefox webkit
       - run: pnpm --filter @nazr/demo test:e2e
-      # Only the obfuscation spec: the package's other e2e specs call a live
-      # third-party API.
-      - name: Obfuscated UMD bundle
+      # Every client e2e spec except e2e/live-api.spec.ts, which calls a live
+      # third-party API: playwright.config.ts leaves it out unless
+      # THUMBMARK_E2E_LIVE=1. The rest touch only the local testpage.
+      - name: Client e2e
         working-directory: packages/thumbmark
         run: |
           bash scripts/make-testpage.sh
-          pnpm exec playwright test e2e/obfuscated-umd.spec.ts
+          pnpm exec playwright test
       - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
@@ -228,6 +274,9 @@ jobs:
             terraform -chdir="$dir" validate
             echo "::endgroup::"
           done
+      # Plans against mocked providers: no credentials, nothing created. Uses the init above.
+      - name: Test
+        run: terraform -chdir=deploy/terraform/aws test
       - name: tflint
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
