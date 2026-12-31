@@ -27,9 +27,10 @@ pnpm build
 ## Testing
 
 - Go tests start Postgres in Docker or use `NAZR_TEST_DATABASE_URL`. Without either, the store tests skip silently unless `NAZR_TEST_REQUIRE_DB=1` (CI sets it).
-- Demo e2e needs Postgres and refuses to run when something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It builds `apps/api/bin/nazr` only when missing, so rebuild with `pnpm --filter @nazr/api build` after Go changes. It also needs `pnpm build --filter=@nazr/widget` first. Besides port 8443 for the API it needs ports 8444 and 8445 free, for a second API in proxied mode and the fake edge in front of it.
-- Client e2e needs a fresh `pnpm --filter @nazr/thumbmark build`. CI runs only `e2e/obfuscated-umd.spec.ts`, because the other specs call a live third-party API.
-- Compose smoke test: `pnpm smoke:compose` does not start the stack. Build the widget (`pnpm build --filter=@nazr/widget`, `pnpm --filter @nazr/api sync-widget`), start the stack with `docker compose -f deploy/compose/docker-compose.yml up -d --build`, then run `pnpm smoke:compose` (needs `curl` and `jq`). It runs 29 checks and then runs `down -v`, which deletes the stack's volumes, unless `KEEP=1` is set.
+- The Redis limiter and shared key cache tests (`apps/api/internal/auth/redis_test.go`) follow the same rule: they start Redis in Docker or use `NAZR_TEST_REDIS_URL` (Redis 7 or later), and without either they skip silently unless `NAZR_TEST_REQUIRE_DB=1`. CI runs them against a Redis service.
+- Demo e2e needs Postgres and refuses to run when something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It runs `pnpm --filter @nazr/api build` on every run, so the API binary always matches the current Go code. It does not build the widget: run `pnpm build --filter=@nazr/widget` first. Besides port 8443 for the API it needs ports 8444 and 8445 free, for a second API in proxied mode and the fake edge in front of it.
+- Client e2e (`pnpm --filter @nazr/thumbmark test:e2e`) rebuilds `packages/thumbmark/dist` when it is missing or older than the source. The tests that call a live third-party API are in `e2e/live-api.spec.ts` and run only with `THUMBMARK_E2E_LIVE=1`. CI runs every other spec.
+- Compose smoke test: `pnpm smoke:compose` does not start the stack. Build the widget (`pnpm build --filter=@nazr/widget`, `pnpm --filter @nazr/api sync-widget`), start the stack with `docker compose -f deploy/compose/docker-compose.yml up -d --build`, then run `pnpm smoke:compose` (needs `curl` and `jq`). It runs 41 checks in four passes (base, Redis with an admin token, proxied, plain) and then runs `down -v`, which deletes the stack's volumes, unless `KEEP=1` is set.
 
 ## Fixtures
 

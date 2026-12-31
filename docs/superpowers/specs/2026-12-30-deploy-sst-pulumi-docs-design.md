@@ -1,6 +1,6 @@
 # Deployment guide for SST v3 and Pulumi: design
 
-Status: draft for the owner, 2026-12-30.
+Status: implemented on `main` in commit 7011808 as [deploy-sst.md](../../deploy-sst.md), after v0.3.0; not yet in a tagged release. Written as a draft for the owner, 2026-12-30.
 
 ## Intent
 

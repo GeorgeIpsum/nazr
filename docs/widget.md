@@ -384,7 +384,7 @@ A token earned through the interactive step has `"verdict": "interactive"` and a
 
 - An expired token is rejected before it is spent, so it cannot burn the row.
 - `remoteip-mismatch` still returns `hostname`, `verdict`, `correlation`, `classification`, `signals` and the device fields with `success: false`, and the token is spent. Treat it as a failure.
-- Siteverify shares the key's rate-limit bucket (`rate_limit_per_minute`) with page traffic, so budget for it.
+- Siteverify shares the key's rate-limit bucket (`rate_limit_per_minute`) with page traffic, so budget for it. One client can exhaust that bucket for everyone: see [Rate limits and storage](#rate-limits-and-storage).
 - A store failure before the token is spent answers 503 `store_unavailable`, and a retry with the same token works. `correlation` is absent when nazr could not compute it after spending the token; the rest of the answer is unaffected.
 - On success and on `remoteip-mismatch`, `hostname` is always present (`""` when nazr did not observe the embedding origin) and `signals` is always an object (`{}` when empty).
 - `fingerprint`, `visitor_id`, `visitor_source` and `bind` are the token's `fp`, `vid`, `vsrc` and `bind`. nazr reads them from the stored report, and they normally equal the claims. Each is absent when the report has none.
@@ -753,6 +753,8 @@ The frame document is served with `Content-Security-Policy: frame-ancestors` set
 ## Rate limits and storage
 
 Reports and siteverify calls count against the key's `rate_limit_per_minute` together with `/thumbmark` calls. Each page view makes one of each of the first two, plus one siteverify per protected action, so budget accordingly. Each `getDeviceProof` call makes one report.
+
+The budget is per key, not per visitor, and nazr has no limit per client address on these routes. The API key is public: it is in your page and in the frame's URL. One client that holds it can spend the whole budget of the key. Until the clock minute ends, every other visitor's `/thumbmark` call and report are answered 429, and so are your backend's siteverify calls, so a protected action cannot be verified during that time. Origin scoping does not prevent it, because a client outside a browser can send any `Origin`. Two mitigations exist today: a higher rate, and a per-address rate limit in front of nazr, at an edge or a firewall. A key's `rate_limit_per_minute` is set when the key is created and cannot be changed afterwards, so a higher rate means a new key, or a higher `NAZR_DEFAULT_RATE_LIMIT` for a key that has no rate of its own; it only raises what an attacker must send. Decide beforehand what your backend does when siteverify answers 429.
 
 Reports are stored with the same privacy settings as events: `NAZR_STORE_IP` controls the raw address and `NAZR_STORE_COMPONENTS` whether the merged components are kept. They are pruned under `NAZR_EVENT_RETENTION`. A report also stores its device hash, frame visitor id and bound value. Frame visitors are pruned once they have not been seen for `NAZR_VISITOR_MATCH_WINDOW`.
 

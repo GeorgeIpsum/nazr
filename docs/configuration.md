@@ -10,7 +10,7 @@ Unset secrets print empty. The listing below is that output from an empty enviro
 
 Secrets (redacted in `--print-config` and in the debug log): `NAZR_DATABASE_URL`, `NAZR_REDIS_URL`, `NAZR_TLS_KEY_PEM`, `NAZR_MAXMIND_LICENSE_KEY`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT`, `NAZR_JA4DB_TOKEN`, `NAZR_PROXY_SECRET`.
 
-Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.md](deploy-proxied.md).
+Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.md](deploy-proxied.md), [operations.md](operations.md).
 
 ## Core
 
@@ -20,7 +20,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.m
 | `NAZR_REDIS_URL` | string, secret | empty | Optional Redis URL. Enables a shared rate limiter and key cache across replicas; without it both are in-process. The Redis limiter needs Redis 7+. On Redis errors the limiter fails open (the request is allowed) and a warning is logged |
 | `NAZR_LISTEN_ADDR` | string | `:443` | Public listener address |
 | `NAZR_HTTP_ADDR` | string | `:80` | Plain-HTTP listener for ACME HTTP-01 and a 308 redirect to HTTPS. Used only when `NAZR_TLS_MODE=terminate`; set `off` to disable (an empty value means the default) |
-| `NAZR_METRICS_ADDR` | string | `127.0.0.1:9090` | Prometheus `/metrics` listener; set `off` to disable (an empty value means the default) |
+| `NAZR_METRICS_ADDR` | string | `127.0.0.1:9090` | Prometheus `/metrics` listener; set `off` to disable (an empty value means the default). The metrics are listed in [operations.md](operations.md#metrics) |
 | `NAZR_TLS_MODE` | `terminate`, `proxied`, `plain` | `terminate` | See [connection modes](protocol.md#connection-modes-and-fingerprint-capture) |
 | `NAZR_TLS_CERT_PEM` | string | empty | Inline certificate chain (terminate mode). Set it together with `NAZR_TLS_KEY_PEM` or not at all; a half-set pair fails validation |
 | `NAZR_TLS_KEY_PEM` | string, secret | empty | Inline private key. Inline PEM wins over files, files over ACME |
@@ -29,7 +29,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.m
 | `NAZR_ACME_DOMAINS` | list | empty | Domains for automatic Let's Encrypt certificates. Cannot be combined with inline PEM |
 | `NAZR_ACME_EMAIL` | string | empty | Contact address for the ACME account |
 | `NAZR_ACME_DIR` | path | `<NAZR_DATA_DIR>/acme` when ACME is active | Certificate cache directory. Keep it on a persistent volume, or certificates are re-issued on restart |
-| `NAZR_PROXY_PROTOCOL` | bool | `false` | Read a PROXY protocol v2 header for the client address |
+| `NAZR_PROXY_PROTOCOL` | bool | `false` | Require a PROXY protocol v2 header on every connection to the public listener and take the client address from it. Enable it only when nothing but the load balancer can reach the listener: any peer can claim any address. See [PROXY protocol](protocol.md#proxy-protocol) |
 | `NAZR_TRUSTED_PROXIES` | list of IPs or CIDRs | empty | Proxied mode: hops skipped when walking `NAZR_CLIENT_IP_HEADER` from the right. When non-empty it is also the list the connection's socket peer must be inside for a request's edge headers to be trusted; see [connection modes](protocol.md#connection-modes-and-fingerprint-capture). An entry that is neither an address nor a prefix matches no peer, and `serve` logs how many there are at start. Write IPv4 ranges as IPv4: an IPv4-mapped IPv6 entry such as `::ffff:10.0.0.0/104` also matches no peer, and the start-up line does not count it |
 | `NAZR_CLIENT_IP_HEADER` | string | `x-forwarded-for` | Proxied mode: header carrying the client IP |
 | `NAZR_JA4_HEADER` | string | `x-ja4` | Proxied mode: header carrying the JA4 computed by the edge. The value must be a JA4 and is lowercased; anything else is dropped. `off` disables the input. The name is used as written, as is that of `NAZR_CLIENT_IP_HEADER`: unlike the other header names below, neither is trimmed on load, so a name padded with spaces matches no header |

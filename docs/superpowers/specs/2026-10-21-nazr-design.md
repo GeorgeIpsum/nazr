@@ -1,7 +1,7 @@
 # nazr design
 
 Date: 2026-10-21
-Status: approved for planning
+Status: implemented (first released in v0.1.0). Where the implementation differs from this document, it is the source of truth: see [Deviations from the design spec](../../protocol.md#deviations-from-the-design-spec).
 
 > **Amendment, 2026-12-25.** JA4H and JA4T are FoxIO-licensed methods. In nazr they are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The passages below are to be read with that. The decision and the removal are described in [2026-12-25-ja4plus-architecture-design.md](2026-12-25-ja4plus-architecture-design.md).
 >

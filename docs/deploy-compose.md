@@ -14,6 +14,8 @@ pnpm install && pnpm build --filter=@nazr/widget && pnpm --filter @nazr/api sync
 
 Without it the widget routes (`/widget/v1/*`) return 404 while everything else works.
 
+The image is built from `apps/api/Dockerfile` with the repository root as its build context. Besides the `/nazr` binary and an empty `/data` it holds `/licenses`: the repository's `LICENSE` and `NOTICE`, the ThumbmarkJS notice, and the licence files of the Go distribution, of every Go module linked into the binary and of the npm packages bundled into the widget. The image has no shell, so copy the directory out to read it: `id=$(docker create nazr-api:dev) && docker cp "$id:/licenses" . && docker rm "$id"`.
+
 ```bash
 docker compose -f deploy/compose/docker-compose.yml up -d --build
 for i in $(seq 30); do curl -skf https://localhost/readyz && break; sleep 1; done
@@ -29,12 +31,14 @@ docker compose -f deploy/compose/docker-compose.yml exec -T api /nazr keys creat
 
 It prints the API key, then the key's siteverify secret (for [widget](widget.md) tokens), then an `id  prefix  label` line. Only the first line is the API key; both secrets are shown once. The API creates its widget signing key on first start.
 
-To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. After a complete run, what is left running is the proxied stack of the third pass, on port 8080, not the default one; a run that failed earlier leaves the stack of the pass it failed in. `docker compose -f deploy/compose/docker-compose.yml up -d` restores the normal stack. The Redis container of the second pass stays up after that; `docker compose -f deploy/compose/docker-compose.yml --profile redis rm -sf redis` removes it. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report` and `siteverify`), then restarts the API with the `redis` profile and `NAZR_REDIS_URL=redis://redis:6379` checks `/thumbmark` again and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `nazr_edge_requests_total` on `/metrics` counts trusted requests and rises for `trusted="false"` with the second. That is 29 checks in all. The script also fails if `permission denied` appears in the API logs.
+To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: one freshly brought up with `up -d --build` for the test. By default (`KEEP=0`) it runs `down -v` on the whole stack on exit, deleting its data and any key you created; `KEEP=1 pnpm smoke:compose` leaves it running for debugging. After a complete run, what is left running is the plain stack of the fourth pass, on port 8080, not the default one; a run that failed earlier leaves the stack of the pass it failed in. `docker compose -f deploy/compose/docker-compose.yml up -d` restores the normal stack. The Redis container of the second pass stays up after that; `docker compose -f deploy/compose/docker-compose.yml --profile redis rm -sf redis` removes it. The script (`deploy/compose/smoke.sh`) checks `/readyz`, creates a key, posts a stock request over HTTP/2, asserts the thumbmark, the JA4 and HTTP/2 fingerprints and the new/returning visitor flow, reads `/metrics`, exercises the widget routes (loader, frame, JWKS, `report`, `siteverify` and `interact`), and checks `/healthz`, the 308 redirect from port 80, that `/admin/keys` answers 404 while no admin token is set, and that `/beacon` and `/log` answer 204 to a malformed body. A second pass restarts the API with the `redis` profile, `NAZR_REDIS_URL=redis://redis:6379` and an admin token, checks `/thumbmark` again, asserts that `/admin/keys` lists the keys with the token and answers 403 without it or with a wrong one, and asserts Redis holds `nazr:*` keys. A third pass restarts the API from `compose.proxied.yml` and posts twice with a JA4 header and a client-address header, once with the edge secret and once without it. It asserts that the supplied address and JA4 are used only in the first response, and that `nazr_edge_requests_total` on `/metrics` counts trusted requests and rises for `trusted="false"` with the second. A fourth pass restarts the API from `compose.plain.yml` and asserts that `/readyz` reports `tls_mode` `plain` and that a `/thumbmark` response on port 8080 has no `tls` or `h2` component. That is 41 checks in all. Every pass also fails if `permission denied` appears in the API logs. The base pass expects the stack as it starts with no `.env`: an admin token set there fails the 404 check.
+
+Two more scripts check the files without starting anything, and CI runs both before the smoke test. `bash deploy/compose/check-env-example.sh` fails when `.env.example` and the `NAZR_*` variables the API reads (`apps/api/internal/config/config.go`) differ. `bash deploy/compose/check-overrides.sh` renders the base file and each override with `docker compose config`, and asserts that `compose.proxied.yml` and `compose.ghcr.yml` refuse to render without the variables they require, what `compose.ghcr.yml` produces, and that `NAZR_POSTGRES_PASSWORD` reaches both PostgreSQL and the default database URL. `compose.ghcr.yml` is rendered but never started by a test: starting it needs the published image and a public host for ACME.
 
 ## Profiles
 
 - `dev`: publishes PostgreSQL on `127.0.0.1:5432` (`--profile dev`). Without it, 5432 is not exposed.
-- `redis`: starts `redis:7.4.11-alpine`. Set `NAZR_REDIS_URL=redis://redis:6379` to use it for the shared rate limiter and key cache:
+- `redis`: starts `redis:8.12.2-alpine`. Set `NAZR_REDIS_URL=redis://redis:6379` to use it for the shared rate limiter and key cache:
 
   ```bash
   NAZR_REDIS_URL=redis://redis:6379 docker compose -f deploy/compose/docker-compose.yml --profile redis up -d
@@ -42,7 +46,14 @@ To verify the stack end to end, run `pnpm smoke:compose` on a throwaway stack: o
 
 ## Configuration
 
-Compose defaults are inline in `docker-compose.yml`. Copy `deploy/compose/.env.example` to `deploy/compose/.env` and uncomment lines to override them; every `NAZR_*` variable is listed (see [configuration.md](configuration.md)). Images are pinned to a tag and a digest (`postgres:17.11-alpine`, `redis:7.4.11-alpine`, `alpine/openssl:3.5.9`, `alpine/socat:1.8.1.3`); Dependabot proposes updates, and the tag and digest are bumped together. When `redis` is enabled the API waits for Redis to be healthy. Set `NAZR_VERSION` to change the image tag and reported version.
+Compose defaults are inline in `docker-compose.yml`. Copy `deploy/compose/.env.example` to `deploy/compose/.env` and uncomment lines to override them; every `NAZR_*` variable the API reads is listed (see [configuration.md](configuration.md)), and `check-env-example.sh` keeps it so. Two more are read only by the compose files: `NAZR_VERSION` and `NAZR_POSTGRES_PASSWORD`. Images are pinned to a tag and a digest (`postgres:19.0-alpine`, `redis:8.12.2-alpine`, `alpine/openssl:3.5.9`, `alpine/socat:1.8.1.3`); Dependabot proposes updates, and the tag and digest are bumped together. When `redis` is enabled the API waits for Redis to be healthy. Set `NAZR_VERSION` to change the image tag and reported version.
+
+`NAZR_POSTGRES_PASSWORD` is the password of the bundled PostgreSQL (default `nazr`). The compose file gives it to PostgreSQL and puts it in the default `NAZR_DATABASE_URL`, so set it in `.env`, or export it for every `docker compose` command, and leave `NAZR_DATABASE_URL` unset. Two limits:
+
+- PostgreSQL reads it only when the `pgdata` volume is first initialised. On a stack that already has data, changing it changes the URL but not the server, and the API can no longer log in. Change the server first (`docker compose -f deploy/compose/docker-compose.yml exec postgres psql -U nazr -c "ALTER USER nazr PASSWORD '...'"`), or start from a fresh volume.
+- It goes into the URL unescaped. Use letters, digits and `-`, `.`, `_`, `~` only.
+
+PostgreSQL is not published outside the compose network unless the `dev` profile is on, but set a password of your own for anything other than a local test.
 
 ## TLS certificate
 
@@ -100,7 +111,7 @@ Logs are JSON by default (`NAZR_LOG_FORMAT=text` for readable output). The `nazr
 
 ## Running the published image
 
-`deploy/compose/compose.ghcr.yml` is an override that runs the released image (`ghcr.io/georgeipsum/nazr:${NAZR_VERSION:-latest}`) instead of building from source, and uses nazr's built-in ACME (Let's Encrypt) instead of the self-signed certificate. In `deploy/compose/.env` (mode 0600, never committed) set `NAZR_VERSION` (pin the release tag; the override defaults to `latest`), `NAZR_ACME_DOMAINS`, `NAZR_ACME_EMAIL`, `NAZR_ADMIN_TOKEN` and `NAZR_IP_HASH_SALT`, point the domain's DNS at the host, then:
+`deploy/compose/compose.ghcr.yml` is an override that runs the released image (`ghcr.io/georgeipsum/nazr:${NAZR_VERSION:-latest}`) instead of building from source, and uses nazr's built-in ACME (Let's Encrypt) instead of the self-signed certificate. In `deploy/compose/.env` (mode 0600, never committed) set `NAZR_VERSION` (pin the release tag; the override defaults to `latest`), `NAZR_ACME_DOMAINS`, `NAZR_ACME_EMAIL`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT` and `NAZR_POSTGRES_PASSWORD` (before the first start: PostgreSQL applies it only to a new `pgdata` volume), point the domain's DNS at the host, then:
 
 ```bash
 cd deploy/compose
@@ -116,6 +127,26 @@ gh attestation verify oci://ghcr.io/georgeipsum/nazr:<tag> --repo GeorgeIpsum/na
 ```
 
 v0.1.0 predates attestations, so it has none. Pinning `NAZR_VERSION` to a release tag is the recommended setting.
+
+### IPv6 clients
+
+**The stack does not handle IPv6 clients correctly as shipped.** The compose file defines no network, so the services run on Compose's default bridge network, and that network is IPv4-only unless IPv6 is enabled on it. The following is Docker's expected behaviour; it has not been measured in this repository.
+
+- Docker publishes ports 443 and 80 on the host's IPv6 addresses as well. A client that connects over IPv6 is forwarded by Docker's userland proxy to the container's IPv4 address, so nazr sees the bridge gateway (a private address such as `172.18.0.1`) as the client. On a host where the userland proxy is off, such a client may not connect at all.
+- Every IPv6 visitor then has the same private address. `info.ip_address` and the `ip` component show it, there is no country or ASN, and the Tor, VPN, datacenter and Private Relay lists never match, so the classification of these visitors has no IP intelligence behind it.
+- The per-address limit on `/beacon` and `/log` puts all IPv6 visitors in one bucket.
+- `siteverify` with `remoteip` answers `remoteip-mismatch` for them: the host's backend sees the visitor's IPv6 address and nazr stored the gateway's.
+
+There are two ways out:
+
+- Publish no `AAAA` record for the nazr hostname. Clients then connect over IPv4, which the stack handles.
+- Enable IPv6 in the Docker daemon and on the compose network (`enable_ipv6: true` on the `default` network, in an override file), so that the container has an IPv6 address of its own and sees the client's. This needs a Linux host with routable IPv6 and has not been tested with this stack. Check the result with a `/thumbmark` request over IPv6: `info.ip_address.ip_address` must be the client's address.
+
+The AWS module avoids the question: its load balancer is IPv4-only and the module creates only an `A` record.
+
+## Backups and upgrades
+
+Backup, restore, upgrade and rollback are in [operations.md](operations.md), with the metrics reference and example alert rules.
 
 ## Teardown
 

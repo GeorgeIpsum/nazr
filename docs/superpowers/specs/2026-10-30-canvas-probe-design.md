@@ -1,7 +1,7 @@
 # Consumer canvas probe design
 
 Date: 2026-10-30
-Status: approved for planning
+Status: implemented (released in v0.1.0). The reference is [signals.md](../../signals.md#consumer-canvas-probe-and-the-entropy-report).
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md)
 
 ## 1. Purpose

@@ -17,7 +17,7 @@ pnpm lint:biome      # Biome on workspace sources, root files and .github (docs/
 pnpm typecheck       # builds dependency packages first (turbo ^build)
 pnpm test
 pnpm build
-pnpm smoke:compose   # runs 29 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
+pnpm smoke:compose   # runs 41 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
 ```
 
 Single tests:
@@ -38,9 +38,9 @@ pnpm --filter @nazr/demo test:e2e hash-agreement
 Testing notes:
 
 - Go store tests start Postgres in Docker, or use `NAZR_TEST_DATABASE_URL`. Without either they **skip silently** unless `NAZR_TEST_REQUIRE_DB=1`.
-- Demo e2e (`apps/demo/e2e/global-setup.ts`) starts a real `bin/nazr` and needs Postgres. It refuses to run if something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It builds `apps/api/bin/nazr` **only when missing**, so rebuild it (`pnpm --filter @nazr/api build`) after Go changes.
+- Demo e2e (`apps/demo/e2e/global-setup.ts`) starts a real `bin/nazr` and needs Postgres. It refuses to run if something else holds port 5432; set `NAZR_E2E_DATABASE_URL` to point it elsewhere. It runs `pnpm --filter @nazr/api build` on every run, so `apps/api/bin/nazr` is always built from the current Go code. It does not build the widget or the client, so build those first.
 - The Go build embeds the widget: `pnpm --filter @nazr/api build` runs `sync-widget` first, copying `packages/widget/dist` (loader, frame and proof-of-work worker bundles) into `apps/api/internal/widgetassets/assets/` (git-ignored). Without a built widget it warns and the widget routes return 404. Demo e2e (which needs Postgres) serves `packages/widget/dist` through `NAZR_WIDGET_DIR`, so run `pnpm build --filter=@nazr/widget` first.
-- Client e2e runs against `packages/thumbmark/testpage`, made by `scripts/make-testpage.sh`. That script **does not rebuild a stale `dist/`**, so run `pnpm --filter @nazr/thumbmark build` first. Several `e2e/headless.spec.ts` tests call a live third-party API. CI runs only `e2e/obfuscated-umd.spec.ts` from this suite.
+- Client e2e runs against `packages/thumbmark/testpage`, made by `scripts/make-testpage.sh`. That script rebuilds `dist/` when the UMD bundle is missing or older than a build input (`src/`, `rollup.config.mjs`, `scripts/obfuscate.mjs`, `package.json`, `tsconfig.json`). The tests that call a live third-party API are in `e2e/live-api.spec.ts`, which `playwright.config.ts` leaves out unless `THUMBMARK_E2E_LIVE=1`. CI runs every other spec. `e2e/headless.spec.ts` runs on Chromium only, and `e2e/webgl-context-loss.spec.ts` skips on headless Firefox on Linux, which has no WebGL.
 - `pnpm --filter X typecheck` bypasses Turborepo and needs dependency packages already built. The root `pnpm typecheck` handles it.
 
 ## Architecture
@@ -86,7 +86,7 @@ The UMD build (`dist/thumbmark.umd.js`) is obfuscated by `scripts/obfuscate.mjs`
 
 ### Deploy
 
-`apps/api/Dockerfile` builds a distroless image. `deploy/compose` provides Postgres, optional Redis and a self-signed cert. `deploy/terraform/aws` runs an NLB with TCP passthrough in front of ECS Fargate and RDS, so nazr terminates TLS itself. That passthrough is what makes JA4 capture possible behind a load balancer.
+`apps/api/Dockerfile` builds a distroless image with the repository root as build context (`docker build -f apps/api/Dockerfile .`; `apps/api/Dockerfile.dockerignore` is its ignore file). The image carries `/licenses`: `LICENSE`, `NOTICE`, the ThumbmarkJS notice, and the licence files of every linked Go module (`apps/api/scripts/image-licenses.sh`, which fails the build when one is missing) and of the npm packages bundled into the widget (staged by `sync-widget`). `deploy/compose` provides Postgres, optional Redis and a self-signed cert. `deploy/terraform/aws` runs an NLB with TCP passthrough in front of ECS Fargate and RDS, so nazr terminates TLS itself. That passthrough is what makes JA4 capture possible behind a load balancer.
 
 ## Conventions
 

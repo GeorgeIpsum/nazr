@@ -1,11 +1,11 @@
 # Turnstile-style widget, Phase 2a: managed challenge, signed token, siteverify
 
 Date: 2026-10-30
-Status: approved for planning
+Status: implemented (released in v0.1.0). The reference is [widget.md](../../widget.md).
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md)
 Builds on: [2026-10-30-widget-phase1-design.md](2026-10-30-widget-phase1-design.md)
-Sibling (later): Phase 2b — interactive step for inconclusive verdicts (not
-yet specced)
+Sibling (later): Phase 2b — interactive step for inconclusive verdicts:
+[2026-10-31-widget-phase2b-design.md](2026-10-31-widget-phase2b-design.md)
 
 ## 1. Purpose
 

@@ -1,0 +1,537 @@
+nazr
+====
+
+nazr is a self-hostable browser fingerprinting service.
+
+nazr is licensed under the GNU General Public License, version 3. The licence
+text is in the file LICENSE. This NOTICE records the third-party methods, code
+and data that nazr implements, contains or downloads, the third-party services
+it reaches, and the licence or terms found for each. It is a record of facts
+and of what the cited sources said on the date each was read. It is not legal
+advice, and it draws no conclusion on a question that a source leaves open.
+
+Sources on the web were read on 2026-12-31. Terms change: read the cited URL
+before relying on an entry. Where an entry says that terms were not read or
+not found, nothing is asserted about them.
+
+
+1. Fingerprinting methods
+-------------------------
+
+1.1 JA4 (TLS client fingerprinting)
+
+  Implemented in: apps/api/internal/tlsfp (ja4.go, with parse.go and
+                  grease.go)
+  Method by:      FoxIO
+  Licence:        BSD 3-Clause, published by FoxIO as LICENSE-JA4
+  Read at:        https://github.com/FoxIO-LLC/ja4/blob/main/README.md
+                  https://github.com/FoxIO-LLC/ja4/blob/main/LICENSE-JA4
+                  https://github.com/FoxIO-LLC/ja4/blob/main/LICENSE
+                  https://github.com/FoxIO-LLC/ja4/blob/main/License%20FAQ.md
+                  https://github.com/FoxIO-LLC/ja4/blob/main/technical_details/JA4.md
+
+  FoxIO's README says: "JA4: TLS Client Fingerprinting is open-source, BSD
+  3-Clause, same as JA3. FoxIO does not have patent claims and is not planning
+  to pursue patent coverage for JA4 TLS Client Fingerprinting."
+
+  The code in apps/api/internal/tlsfp is Go code written for nazr. It carries
+  no header that names another source. Whether it was written with reference
+  to FoxIO's reference implementations is not recorded. Its tests
+  (tlsfp_test.go) use the worked example that FoxIO publishes in
+  technical_details/JA4.md. In proxied mode nazr does not compute JA4: it
+  reads the value that the edge sends in a request header
+  (docs/deploy-proxied.md). The text of LICENSE-JA4 is reproduced in
+  section 5.
+
+  JA4 is the only JA4+ method in the public build. Every other JA4+ method,
+  JA4H and JA4T among them, is a FoxIO-licensed method under the FoxIO License
+  1.1. FoxIO-licensed methods are behind a build-time feature flag and are not
+  part of the public build without a usage or licensing agreement with FoxIO.
+  The main branch and every release and image after v0.1.0 contain none of
+  them. v0.1.0 computed JA4H with no flag, and its source remains in the git
+  history and in the v0.1.0 tag.
+
+  "JA4" and "JA4+" are trademarks of FoxIO, as FoxIO's README states.
+
+1.2 JA3
+
+  Implemented in: apps/api/internal/tlsfp/ja3.go
+  Method from:    https://github.com/salesforce/ja3
+  Licence:        BSD 3-Clause, Copyright (c) 2017, Salesforce.com, Inc.
+  Read at:        https://github.com/salesforce/ja3/blob/master/LICENSE.txt
+
+  The code in ja3.go is Go code written for nazr. It carries no header that
+  names another source. Whether it was written with reference to the code in
+  the Salesforce repository is not recorded. nazr stores the JA3 hash on the
+  event only. It is not part of the thumbmark hash. The text of the Salesforce
+  licence is reproduced in section 5.
+
+1.3 HTTP/2 fingerprint in the Akamai format
+
+  Implemented in: apps/api/internal/h2fp
+  Format from:    "Passive Fingerprinting of HTTP/2 Clients", an Akamai white
+                  paper by Ory Segal, Aharon Fridman and Elad Shuster
+                  ("Published 06/17"), in the Black Hat Europe 2017 materials
+  Read at:        https://www.blackhat.com/docs/eu-17/materials/eu-17-Shuster-Passive-Fingerprinting-Of-HTTP2-Clients-wp.pdf
+                  (the text of the white paper; the slides of the same name
+                  were not read in full)
+
+  The paper says: "we suggest the following HTTP/2 Fingerprint format", and
+  gives it, with the pseudo-header order, as "S[;]|WU|P[,]#|PS[,]". nazr
+  writes its "h2" fingerprint in that layout (SETTINGS, WINDOW_UPDATE,
+  PRIORITY, pseudo-header order). For a connection with no WINDOW_UPDATE
+  frame nazr writes "0" where the paper says "00". The code in
+  apps/api/internal/h2fp is Go code written for nazr and carries no header
+  that names another source. No licence statement for the format was found in
+  the text of the paper, and none is asserted here.
+
+
+2. Third-party code and data in the tree and in built artefacts
+---------------------------------------------------------------
+
+2.1 ThumbmarkJS (packages/thumbmark)
+
+  packages/thumbmark is a fork of ThumbmarkJS. The upstream tag the fork was
+  synced from is recorded in packages/thumbmark/UPSTREAM (v1.12.0).
+
+  Upstream:  https://github.com/thumbmarkjs/thumbmarkjs
+  Licence:   MIT, Copyright (c) 2024 Ilkka
+  Text:      packages/thumbmark/LICENSE.upstream (the same text as the LICENSE
+             file at the upstream tag v1.12.0)
+
+  README.md and packages/thumbmark/README.md state that upstream-derived code
+  remains under the MIT licence and that the fork's own additions are under
+  GPL-3.0.
+
+  Two files that the fork carries from upstream name their own origin. Both
+  headers are also in the upstream files at v1.12.0:
+
+  - packages/thumbmark/src/utils/hash.ts says: "This code is taken from
+    https://github.com/LinusU/murmur-128/blob/master/index.js". murmur-128
+    declares the MIT licence in its package.json and has no licence file
+    (https://github.com/LinusU/murmur-128).
+
+  - packages/thumbmark/src/utils/stableStringify.ts says: "Based on
+    fast-json-stable-stringify by Evgeny Poberezkin". That project is MIT,
+    Copyright (c) 2017 Evgeny Poberezkin, Copyright (c) 2013 James Halliday
+    (https://github.com/epoberezkin/fast-json-stable-stringify/blob/master/LICENSE).
+
+  apps/api/internal/fingerprint holds Go ports of those two client files
+  (murmur.go of utils/hash.ts, stringify.go of utils/stableStringify.ts) and
+  of the client's component filtering, written for nazr so that the server
+  computes the same hash as the client. The Go files carry no origin header.
+
+2.2 IANA time zone database file
+
+  apps/api/internal/classify/zone1970.tab is the file of that name from the
+  IANA time zone database. It is compiled into the nazr binary (go:embed in
+  apps/api/internal/classify/tz.go) and so is in the container image. nazr
+  reads the country codes and zone names from it. The file says: "This file
+  is in the public domain." The LICENSE file of the database's development
+  repository says: "Unless specified below, all files in the tz code and data
+  (including this LICENSE file) are in the public domain."
+  (https://github.com/eggert/tz/blob/main/LICENSE). The copy here is the same
+  as zone1970.tab on that repository's main branch as of 2026-12-31. The tz
+  release it was copied from is not recorded.
+
+2.3 Code bundled into built artefacts
+
+  The nazr binary is built with CGO off. It links the Go standard library and
+  those Go modules named in apps/api/go.mod that the build uses, and it
+  embeds the widget bundles, zone1970.tab (section 2.2) and nazr's own SQL
+  migrations.
+
+  The widget bundles (packages/widget/dist, embedded in the nazr binary by
+  the API build and so present in the container image) are built from
+  packages/widget. They bundle packages/thumbmark (section 2.1) and the npm
+  package @noble/hashes (MIT, Copyright (c) 2022 Paul Miller,
+  https://github.com/paulmillr/noble-hashes/blob/main/LICENSE). The bundles
+  are minified and carry no licence text of their own.
+
+  The container image is built from apps/api/Dockerfile on the base image
+  gcr.io/distroless/static:nonroot, pinned there by digest. The Dockerfile
+  adds the nazr binary, an empty /data directory and the directory
+  /licenses. The contents of the base image and their licences are not
+  listed here and were not read.
+
+  /licenses in the image holds:
+
+  - LICENSE and NOTICE: the files of those names from this repository (the
+    GPL-3.0 text and this file, which reproduces the BSD 3-Clause texts for
+    JA4 and JA3 in section 5).
+  - thumbmark/LICENSE.upstream: packages/thumbmark/LICENSE.upstream
+    (section 2.1).
+  - go/: the LICENSE and PATENTS files of the Go distribution that built the
+    binary.
+  - gomod/<module>@<version>/: for every Go module linked into the binary,
+    the licence, copying, notice and patents files found in the module
+    cache at the module root and in each directory between the root and a
+    linked package. apps/api/scripts/image-licenses.sh collects them during
+    the image build. It compares the modules it lists with the ones recorded
+    in the binary, and the build fails when they differ or when a linked
+    module has no licence file at its root.
+  - npm/<package>@<version>/: the licence files of the npm packages bundled
+    into the widget, when the image embeds the widget.
+    apps/api/scripts/sync-widget.mjs copies them from node_modules for the
+    runtime dependencies of packages/widget and of the workspace packages
+    it depends on, and for every package that the source map of a workspace
+    package's bundle (packages/thumbmark/dist/thumbmark.esm.js.map) names
+    under node_modules. Today that is @noble/hashes alone. The script fails
+    when one of them has no licence file or when the source map is missing.
+    It does not see a package that the widget's own sources import from the
+    widget's devDependencies. The image build fails when the widget is
+    present and these files are not.
+
+  The image has no shell. "docker create" and "docker cp <id>:/licenses ."
+  copy the directory out. The image carries no source code: the source of a
+  released image is the repository, https://github.com/GeorgeIpsum/nazr, at
+  the tag the image is named after. The image's labels name that repository
+  (org.opencontainers.image.source) and nazr's licence as the SPDX
+  expression GPL-3.0-only (org.opencontainers.image.licenses). That label
+  does not list the licences of the other components; those are in the
+  files listed above. The release workflow publishes no binary or archive
+  other than the image and the npm package below.
+
+  The npm package @nazr/thumbmark, when the release workflow publishes it,
+  contains the built client (dist), the client's source (src, without the
+  unit tests), README.md, UPSTREAM and three licence files: LICENSE (the
+  GPL-3.0 text, copied from the file LICENSE of this repository when the
+  package is packed), LICENSE.upstream (section 2.1) and
+  packages/thumbmark/NOTICE, which says which files are upstream's under the
+  MIT licence and which are nazr's additions and changes under GPL-3.0. Its
+  package.json declares the licence as "GPL-3.0-only AND MIT". The bundles
+  in dist carry no licence header of their own.
+
+  One of those bundles, dist/thumbmark.umd.js, is obfuscated with the npm
+  package javascript-obfuscator 5.12.1, which declares BSD-2-Clause in its
+  package.json and whose README says "Copyright (C) 2016-2026 Timofei
+  Kachalov". The obfuscator writes helper code of its own into the file.
+  packages/thumbmark/NOTICE (section 4) reproduces the text of the
+  obfuscator's LICENSE.BSD and leaves open whether its conditions reach that
+  helper code. The obfuscated file is not in the widget bundles and is not
+  in the container image.
+
+2.4 Module dependencies
+
+  Ordinary npm and Go module dependencies are not listed in this file. They
+  are named, with versions, in pnpm-lock.yaml, apps/api/go.mod and
+  apps/api/go.sum. Each npm package's licence is in its directory under
+  node_modules after "pnpm install", and each Go module's licence is in the
+  module cache after "go mod download" (and at pkg.go.dev). The release
+  workflow (.github/workflows/release.yml) builds the container image with an
+  SBOM attestation.
+
+  deploy/compose and deploy/terraform/aws name container images (Postgres,
+  Redis and helper images) and Terraform providers that the operator's own
+  tools download. They are not part of nazr's artefacts and are not listed
+  here.
+
+  No other copied or adapted third-party file was found in apps/, packages/,
+  deploy/ or .github/ on 2026-12-31, by a search for copyright and origin
+  headers, for embedded files (go:embed) and for data files. packages/jb was
+  not searched.
+
+
+3. Data and services reached at runtime
+---------------------------------------
+
+nazr downloads the data in sections 3.1 to 3.5 at the operator's site, into
+the directory set by NAZR_DATA_DIR, from the URLs shown. The URLs of sections
+3.2 to 3.4 can be replaced, the MaxMind editions can be changed, and each
+source can be switched off (docs/configuration.md, docs/signals.md). No copy
+of these datasets is in the repository or compiled into the nazr binary, and
+apps/api/Dockerfile puts none in the container image (section 4 describes the
+test fixtures). The operator who runs nazr is the party that downloads and
+uses the data.
+
+3.1 MaxMind GeoLite2 (City and ASN)
+
+  Code:      apps/api/internal/ipintel/maxmind.go
+  Fetched:   https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz
+             https://download.maxmind.com/geoip/databases/GeoLite2-ASN/download?suffix=tar.gz
+             (and the matching "suffix=tar.gz.sha256" checksum)
+  When:      only when the operator sets NAZR_MAXMIND_ACCOUNT_ID and
+             NAZR_MAXMIND_LICENSE_KEY, with the operator's own MaxMind account
+  Terms:     GeoLite End User License Agreement, "Updated on: February 12,
+             2026", https://www.maxmind.com/en/geolite2/eula (which redirects
+             to https://www.maxmind.com/en/geolite/eula)
+
+  The agreement says that copyrightable elements are governed by the Creative
+  Commons Attribution-ShareAlike 4.0 International License, and: "You must
+  provide attribution of your use to MaxMind", with the example of attribution
+  shown at the end of this entry. It also says: "You shall cease use of and
+  destroy (i) any old versions of the Services within thirty (30) days
+  following the release of the updated GeoLite Databases", and that the
+  Services are not disclosed to a third party, except as the Creative Commons
+  licence permits, without notifying MaxMind and obtaining its prior written
+  consent. Its section 4 bars use of the Services for the credit, insurance,
+  employment and other purposes it lists under the U.S. Fair Credit Reporting
+  Act, and its section 5 bars use of the data "for the purpose of identifying
+  or locating a specific household, individual, or street address". It
+  incorporates MaxMind's Data Processing Addendum, Privacy Policy and Website
+  Terms of Use, which were not read. Read the agreement for the rest of its
+  terms.
+
+  The two editions above are the default of NAZR_MAXMIND_EDITIONS. The
+  agreement says it does not apply to other MaxMind databases or products.
+  MaxMind's terms for any other edition named in that setting are not
+  recorded here.
+
+  With a GeoLite2 database loaded, nazr's "ip" component carries fields
+  derived from it (country, region, city, ASN and AS organisation), and the
+  "info" block of a response adds the country name and the continent. The
+  component is returned in the response and, when NAZR_STORE_COMPONENTS is
+  on, stored with the event. The agreement's example of attribution is:
+
+    This product includes GeoLite Data created by MaxMind, available from
+    https://www.maxmind.com.
+
+3.2 X4BNet datacenter and VPN lists
+
+  Code:      apps/api/internal/ipintel/x4b.go
+  Fetched:   https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/datacenter/ipv4.txt
+             https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/datacenter/ipv6.txt
+             https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv4.txt
+             https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv6.txt
+  Terms:     README of https://github.com/X4BNet/lists_vpn
+
+  The README says: "The scripts, automation, curated source files, and
+  generated IP lists produced by this project are licensed under the MIT
+  License", with the notice "Copyright (c) 2026 X4B (Mathew Heard)". It also
+  says: "The upstream IPLocate database is licensed under CC BY-SA 4.0",
+  "Upstream sources retain their own licenses", and "IP address data powered
+  by IPLocate.io" (https://www.iplocate.io). The repository has no separate
+  licence file, and GitHub reports no licence for it. The licence statement is
+  the README's. IPLocate's own terms were not read.
+
+3.3 Tor exit list
+
+  Code:      apps/api/internal/ipintel/tor.go
+  Fetched:   https://check.torproject.org/torbulkexitlist
+  Terms:     none found for this URL
+
+  The list is published by The Tor Project. The response is a list of
+  addresses and carries no licence or terms. The page
+  https://check.torproject.org/api/bulk, on the same host, offers a related
+  list to "a service provider" that wishes "to build a list of possible Tor
+  nodes that might contact one of your servers", and states no licence. The
+  footer of https://metrics.torproject.org/about.html says: "Data on this site
+  is freely available under a CC0 no copyright declaration: To the extent
+  possible under law, the Tor Project has waived all copyright and related or
+  neighboring rights in the data." That statement is about the Tor Metrics
+  site. Whether it covers the list served by check.torproject.org is not
+  stated there, and this file does not assert a licence for the list. The
+  same footer says that "Tor" is a registered trademark of The Tor Project,
+  Inc.
+
+3.4 Apple iCloud Private Relay egress ranges
+
+  Code:      apps/api/internal/ipintel/apple.go
+  Fetched:   https://mask-api.icloud.com/egress-ip-ranges.csv
+  Terms:     none found for this file
+
+  Apple links the file from
+  https://developer.apple.com/icloud/prepare-your-network-for-icloud-private-relay/
+  which says a web server operator "can access our latest set of IP addresses
+  and locations directly" and that a server "can recognize traffic from
+  Private Relay by using the above list of Private Relay IP addresses". That
+  page states no licence, redistribution terms or attribution requirement for
+  the file. It carries the copyright notice of Apple Inc. ("All rights
+  reserved.") and links Apple's website Terms of Use
+  (https://www.apple.com/legal/internet-services/terms/site.html). Those terms
+  say they apply to "the Apple web site located at www.apple.com" and "all
+  associated sites linked to www.apple.com by Apple, its subsidiaries and
+  affiliates", and that "no part of the Site and no Content may be copied,
+  reproduced, republished, uploaded, posted, publicly displayed" or
+  distributed without Apple's express prior written consent, except as they
+  provide. They do not name mask-api.icloud.com or this file, and whether they
+  govern it is not stated. This file does not assert a licence for the list.
+  nazr uses the file to mark Private Relay addresses and to take the country,
+  region and city that Apple publishes for them. It does not redistribute the
+  file. iCloud and iCloud Private Relay are Apple's names for its services.
+
+3.5 FoxIO JA4 database (ja4db)
+
+  Code:      apps/api/internal/ipintel/ja4db.go
+  Fetched:   nothing by default. nazr has no built-in URL for this source. It
+             is fetched only when the operator sets NAZR_JA4DB_URL (and
+             optionally NAZR_JA4DB_TOKEN, sent as a bearer token), with the
+             operator's own account at ja4db.foxio.io.
+  Terms:     FoxIO "Terms & Conditions", "Effective Date: September 1, 2025",
+             https://foxio.io/terms-and-conditions. No licence for the
+             database's data was found.
+
+  https://ja4db.com redirects to https://ja4db.foxio.io, an application that
+  asks for an account. Its account request form requires agreement to the
+  "Terms of Service" and links the page above for them. That page says that
+  the content, technology and materials on FoxIO's site "are the exclusive
+  property of FoxIO unless otherwise noted. You may not reproduce, distribute,
+  or create derivative works without written permission." It also says: "Any
+  misuse, reverse engineering, or unauthorized redistribution of our software
+  or technology is strictly prohibited." FoxIO's README names the database
+  ("The official JA4+ database of fingerprints, associated applications and
+  recommended detection logic") and states no licence for its data. Terms
+  that FoxIO shows only to an account holder, if there are any, could not be
+  read and are not recorded here. An operator who enables this source does so
+  under the terms of the operator's own account with FoxIO.
+
+  nazr keeps the downloaded file in NAZR_DATA_DIR and reads only the
+  application name and the JA4 fingerprint of each record. It does not
+  redistribute the file.
+
+3.6 Certificates from Let's Encrypt (ACME)
+
+  Code:      apps/api/internal/certs/certs.go (autocert, from the Go module
+             golang.org/x/crypto)
+  Reached:   https://acme-v02.api.letsencrypt.org/directory, that module's
+             default ACME directory
+  When:      only when the operator sets NAZR_ACME_DOMAINS
+  Terms:     the Let's Encrypt Subscriber Agreement. The directory names its
+             current text ("termsOfService"); on 2026-12-31 that was
+             https://letsencrypt.org/documents/LE-SA-v1.8-July-06-2026.pdf.
+             The agreement was not read.
+
+  nazr sets autocert's "Prompt" to "AcceptTOS", which tells the certificate
+  authority that its terms of service are accepted, without asking the
+  operator, when the ACME account is registered. The Terraform module in
+  deploy/terraform/aws also requests a certificate from the same directory by
+  default ("acme_server_url"), through the Terraform provider
+  vancluever/acme, unless the operator supplies a certificate.
+
+3.7 Hosted ThumbmarkJS endpoints (client default)
+
+  Code:      packages/thumbmark/src/options.ts and src/utils/endpoints.ts
+  Reached:   https://api.thumbmarkjs.com and
+             https://collect.thumbmarkjs.com/beacon, by the browser
+  When:      only when a page uses the client without setting "api_endpoint"
+  Terms:     https://www.thumbmarkjs.com/terms (Thumbmark Oy), not read
+
+  The fork keeps upstream's default endpoints, which belong to the hosted
+  ThumbmarkJS service and not to nazr. With "api_endpoint" set, the
+  thumbmark, log and beacon requests go to that endpoint
+  (packages/thumbmark/README.md). The nazr API itself does not contact these
+  hosts.
+
+
+4. Test data in the repository
+------------------------------
+
+apps/api/testdata/ipintel holds the fixtures for the sources in section 3.
+They are in the git repository. apps/api/Dockerfile.dockerignore keeps
+testdata out of the image build, and they are not compiled into the binary.
+
+  GeoLite2-City-Test.mmdb, GeoLite2-ASN-Test.mmdb
+    MaxMind's public test databases, copied from the test-data directory of
+    https://github.com/maxmind/MaxMind-DB (per the implementation plan,
+    docs/superpowers/plans/2026-10-22-02-go-api.md). Each file describes
+    itself as a "Test Database (fake GeoIP2 data, for example purposes only)".
+    That repository's README says: "This software is Copyright (c) 2013 - 2026
+    by MaxMind, Inc. This is free software, licensed under the Apache License,
+    Version 2.0 or the MIT License, at your option." The copies here are not
+    byte-identical to the files on that repository's main branch as of
+    2026-12-31; the commit they were copied from is not recorded.
+
+  apple.csv
+    Ten rows written for the tests in the format of Apple's file. Three of the
+    ten prefixes also appear in Apple's file as of 2026-12-31, one of them
+    with the same country, region and city. See section 3.4.
+
+  tor.txt
+    Five addresses written for the tests. Four of the five also appear in the
+    Tor exit list as of 2026-12-31. See section 3.3.
+
+  dc-v4.txt, vpn-v4.txt
+    Samples written for the tests from documentation, private and shared
+    address ranges (RFC 5737, RFC 1918, RFC 6598).
+
+  ja4db.json
+    Six records written for the tests in the record shape of FoxIO's JA4
+    database. How the records were chosen is not recorded; the file was not
+    compared with the database, which could not be read without an account.
+    One of its JA4 values is also in the sample file ja4plus-mapping.csv in
+    FoxIO's public repository. Its field names include those the database
+    uses for other methods, each with the value null.
+
+apps/api/testdata/fixtures is generated from nazr's own client code
+(packages/thumbmark) and contains no third-party data.
+apps/api/testdata/requests/stock-client-body.json is a request body in the
+shape that the stock ThumbmarkJS client sends, kept for the server tests.
+
+
+5. Licence texts
+----------------
+
+5.1 JA4 (FoxIO), from
+    https://github.com/FoxIO-LLC/ja4/blob/main/LICENSE-JA4
+
+    THIS LICENSE IS FOR JA4 ONLY (TLS CLIENT FINGERPRINTING) AND NOT FOR
+    THE REST OF JA4+ (JA4PLUS). THE JA4+ LICENSE IS HERE:
+    https://github.com/FoxIO-LLC/ja4/blob/main/LICENSE
+    THE JA4+ LICENSE FAQ IS HERE:
+    https://github.com/FoxIO-LLC/ja4/blob/main/License%20FAQ.md
+
+    Copyright (c) 2026 FoxIO
+    All rights reserved.
+    Software: JA4 (TLS client fingerprinting)
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the name of FoxIO nor the names of its contributors may be
+      used to endorse or promote products derived from this software
+      without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+5.2 JA3 (Salesforce), from
+    https://github.com/salesforce/ja3/blob/master/LICENSE.txt
+
+    Copyright (c) 2017, Salesforce.com, Inc.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are
+    met:
+
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+    * Neither the name of Salesforce.com nor the names of its contributors
+      may be used to endorse or promote products derived from this
+      software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+    A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+    HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+    SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+    LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+    DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+    THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+5.3 ThumbmarkJS (MIT): see packages/thumbmark/LICENSE.upstream.

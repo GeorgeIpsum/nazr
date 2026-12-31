@@ -24,6 +24,7 @@ Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the sa
 | `POST /admin/keys` | admin token | 201 | Create a key |
 | `DELETE /admin/keys/{id}` | admin token | 204 | Revoke a key |
 | `POST /admin/keys/{id}/secret` | admin token | 200 | Replace a key's siteverify secret; the new one is returned once |
+| `GET /admin/keys/{id}/canvas-probe` | admin token | 200 | Canvas-probe entropy report for a key; 404 `not_found` for an id that is not a UUID; see [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report) |
 | `GET /widget/v1/loader.js` | none | 200 | Widget loader script; only when the widget assets are present |
 | `GET /widget/v1/frame?k=&b=` | key in `k` | 200 | Widget frame document with a fresh challenge, bound to the optional value in `b`; 400 `bad_request` for an invalid `b` or query string, 403 for an unknown or revoked key, 503 `store_unavailable` when the key store is unreachable, 503 `signing_unavailable` when there is no signing key; only when the assets are present |
 | `GET /widget/v1/frame.<hash>.js` | none | 200 | Content-hashed frame bundle; only when the assets are present |
@@ -162,6 +163,8 @@ There is no `info.country` because no geo source was loaded, and no `tls` or `h2
 | 429 | `rate_limited` | Per-key (or per-IP for `/beacon`) limit exceeded; `Retry-After` is in seconds |
 | 500 | `internal` | Recovered panic |
 | 503 | `store_unavailable` | Database unreachable; `Retry-After: 2` |
+
+The per-key limit is one counter per key and per clock minute, shared by `/thumbmark`, `/widget/report`, `/widget/interact` and `siteverify`. There is no limit per client address on these routes. The API key is public: it is in the page and in the widget frame's URL. One client that holds it can therefore spend the key's whole budget, and every other visitor and the host's `siteverify` calls then get 429 until the minute ends. A key with `allowed_origins` does not prevent this, because a client outside a browser can send any `Origin`. What an operator can do today is allow a higher rate and put a per-address rate limit in front of nazr, at an edge or a firewall. The rate of a key is its `rate_limit_per_minute`, which is set when the key is created and cannot be changed afterwards, or `NAZR_DEFAULT_RATE_LIMIT` for a key that has none. A higher rate only raises what an attacker must send.
 
 Example error (same request from `Origin: https://evil.test`):
 
@@ -416,6 +419,18 @@ Details and limits:
 - `NAZR_HTTP_ADDR` is used only in `terminate` mode: it serves ACME HTTP-01 challenges and answers everything else with a 308 redirect to HTTPS. Set it to `off` to run without it.
 - Signals: `SIGHUP` reloads file-based certificates (`NAZR_TLS_CERT_FILE` and `NAZR_TLS_KEY_FILE`), which are also re-read every 12 hours; a failed reload keeps the previous certificate. In every other configuration `SIGHUP` is ignored. `SIGINT` and `SIGTERM` drain connections for up to 15 seconds.
 
+## PROXY protocol
+
+`NAZR_PROXY_PROTOCOL=true` makes the public listener (`NAZR_LISTEN_ADDR`) read a PROXY protocol v2 header at the start of every connection, in every TLS mode, and use the source address and port in it as the connection's address. It is off by default, and no deployment in this repository sets it: the Compose stack takes direct connections and the Terraform module preserves client addresses at the NLB.
+
+- **Trust rule.** nazr does not check who sent the header. Any peer that can open a connection to the listener can claim any client address. With the setting on, only the load balancer may be able to reach the listener; enforce that with a firewall or a security group.
+- **Every connection needs the header.** A connection that does not start with a valid v2 header is closed before the TLS handshake or the first request is read. That includes health checks, so the balancer's health checks must send the header too, and a client that connects directly gets no answer.
+- **Version 2 only.** The text header of version 1 is rejected like any other invalid header.
+- **`LOCAL` and other families.** For a `LOCAL` command, which a proxy uses for its own health checks, and for an address family other than IPv4 or IPv6, the socket address stands.
+- **Other listeners.** The plain-HTTP listener (`NAZR_HTTP_ADDR`) and the metrics listener do not read the header.
+- **Fingerprints.** The header is consumed before the ClientHello, so JA4, the HTTP/2 fingerprint and the header order are captured as without it, provided the balancer forwards the TCP stream unchanged.
+- **Proxied mode.** The edge check uses the socket peer and never the address from the header; see [connection modes](#connection-modes-and-fingerprint-capture).
+
 ## Operational routes
 
 `GET /healthz` returns `ok` while the process is up.
@@ -445,6 +460,8 @@ Requires `Authorization: Bearer <NAZR_ADMIN_TOKEN>`. When the token is unset the
 | `POST /admin/keys` body `{"label": "site", "allowed_origins": ["https://example.com"], "rate_limit_per_minute": 120}` | 201, key object including `key`, the plaintext, shown once. `label` is required. Each `allowed_origins` entry must be `*` or `scheme://host[:port]` (the host may start with `*.` and may not contain `;`, `,` or `'`, which would split the widget frame's `frame-ancestors` list); anything else is a 400 `bad_request` naming the entry. The object also includes `secret` (`nzs_...`), the key's siteverify secret, shown once, and `secret_prefix` |
 | `POST /admin/keys/{id}/secret` | 200 `{"id": "<id>", "secret": "nzs_..."}`: a new siteverify secret, shown once. The old one stops working immediately. 404 `not_found` for an unknown id |
 | `DELETE /admin/keys/{id}` | 204, or 404 `not_found` |
+
+`GET /admin/keys/{id}/canvas-probe` returns the canvas-probe entropy report of a key over the last 30 days. An id that is not a UUID gets 404 `not_found`; a well-formed id that names no key simply has no events, so the report is 200 with zero counts and the verdict `insufficient_data`. Its fields are in [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report).
 
 `GET /admin/keys/{id}/widget` summarises the widget reports of a key over the last 30 days. An unknown key simply has no reports.
 
@@ -507,7 +524,7 @@ The fork derives `/thumbmark`, `/log` and `/beacon` from `api_endpoint`. Set `si
 
 ## Deviations from the design spec
 
-The implementation is the source of truth where it differs from section 4 of the spec:
+The implementation is the source of truth where it differs from the spec, section 4 unless a bullet names another:
 
 - `info.ip_address` and `info.country` are omitted, not zero-valued, when unknown.
 - `components` in the response are the unfiltered server set. The spec's wording that the client filters them still holds, but the server hashes with `components.system.browser` from the client request, since the server components carry no browser identity.
@@ -519,4 +536,8 @@ The implementation is the source of truth where it differs from section 4 of the
 - Preflight uses the global `NAZR_CORS_ORIGINS` for every key; the spec's "request Origin when the key allows it" applies only to real requests.
 - The `tls` component has no `ja3` / `ja3_hash` and its `extensions` list is sorted (the spec lists both JA3 fields and wire-order extensions). Chromium permutes the extension order per connection, so either would change the thumbmark between connections; the JA3 hash is stored in `events.ja3_hash` instead.
 - `proxied` mode has edge trust and edge inputs that the spec does not describe: the secret and peer check, the validated JA4, the JA3, header-order, client-address and edge-TLS headers, and presets. See [deploy-proxied.md](deploy-proxied.md).
+- In `terminate` mode HTTP/1.1 over TLS has no captured header order, so `header.order` is the sorted header names for those requests. Section 5.3 of the spec describes a sniff of the HTTP/1.1 request head; it is implemented for `plain` and `proxied` mode only, where the request arrives unencrypted. HTTP/2 connections keep the real order. See the mode notes under [Connection modes](#connection-modes-and-fingerprint-capture).
+- The rate limiter is a fixed one-minute window, not the token bucket of section 10: one counter per key (or per address on `/beacon` and `/log`) and per clock minute, in memory and in Redis alike. A client can therefore send up to twice the per-minute rate in a short time across a minute boundary.
+- The `mediaqueries` component emits six keys: `colorGamut`, `dynamicRange`, `videoDynamicRange`, `colorScheme`, `displayMode` and `reducedData`. Section 12 of the spec lists a different set: it includes `pointer`, `any-pointer`, `hover`, `any-hover`, `prefers-reduced-motion`, `prefers-contrast`, `forced-colors`, `inverted-colors` and a resolution bucket, which are not emitted, and it has no `video-dynamic-range` or `prefers-reduced-data`. The component keys are wire format, so the emitted set is the contract.
+- There is no per-request access log. Section 3.1 of the spec lists logging among the server's middleware; the server logs start-up, background work and failures, and counts requests in `nazr_requests_total`.
 - JA4H is a FoxIO-licensed method. It is behind a build-time feature flag and is not part of the public build without a usage or licensing agreement with FoxIO. The public build does not compute it, `components.header` has no `ja4h`, and `events.ja4h` is an unused column.

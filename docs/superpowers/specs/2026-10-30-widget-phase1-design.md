@@ -1,9 +1,9 @@
 # Turnstile-style widget, Phase 1: isolated cross-origin collection and correlation
 
 Date: 2026-10-30 (revised 2026-10-30 after review; see section 11)
-Status: approved for planning
+Status: implemented (released in v0.1.0). The reference is [widget.md](../../widget.md).
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md)
-Sibling (later): Phase 2 — managed challenge and verifiable token (not yet specced)
+Sibling (later): Phase 2 — managed challenge and verifiable token: [2026-10-30-widget-phase2a-design.md](2026-10-30-widget-phase2a-design.md) and [2026-10-31-widget-phase2b-design.md](2026-10-31-widget-phase2b-design.md)
 
 ## 1. Purpose
 
