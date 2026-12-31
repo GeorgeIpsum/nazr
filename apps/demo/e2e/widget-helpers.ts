@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 import { createLocalJWKSet, type JSONWebKeySet, jwtVerify } from "jose";
 import { apiKey, endpoint } from "./helpers";
 
@@ -20,6 +20,43 @@ interface Siteverify {
   };
   error_codes: string[];
 }
+
+/**
+ * `test` for the specs that need a "pass" verdict, and so a token. Every Playwright
+ * browser sets navigator.webdriver, which classifies as a bot and yields
+ * "inconclusive". Chromium has a launch flag that leaves the property unset. Firefox
+ * and WebKit have none, so there the getter is replaced before any page script runs,
+ * in every frame (the widget frame included).
+ */
+export const test = base.extend({
+  launchOptions: [
+    async ({ browserName, launchOptions }, use) => {
+      await use(
+        browserName === "chromium"
+          ? {
+              ...launchOptions,
+              args: [
+                ...(launchOptions.args ?? []),
+                "--disable-blink-features=AutomationControlled",
+              ],
+            }
+          : launchOptions,
+      );
+    },
+    { scope: "worker" },
+  ],
+  context: async ({ browserName, context }, use) => {
+    if (browserName !== "chromium") {
+      await context.addInitScript(() => {
+        Object.defineProperty(Navigator.prototype, "webdriver", {
+          get: () => false,
+          configurable: true,
+        });
+      });
+    }
+    await use(context);
+  },
+});
 
 export function admin<T>(path: string): T {
   // Ignore the self-signed certificate, as global-setup's readiness probe does.

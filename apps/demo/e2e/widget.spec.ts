@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { apiKey, endpoint } from "./helpers";
-import { admin, e2eKeyId, siteverify, verifyJwt } from "./widget-helpers";
+// This `test` hides navigator.webdriver: a "pass" (and so a token) needs that.
+import { admin, e2eKeyId, siteverify, test, verifyJwt } from "./widget-helpers";
 
 // The widget nonce is the challenge id, a ULID.
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -23,9 +24,13 @@ interface WidgetSummary {
   replayed: number;
 }
 
-// Playwright's Chromium sets navigator.webdriver, which classifies as a bot and
-// yields "inconclusive"; a "pass" (and so a token) needs the flag hidden.
-test.use({ launchOptions: { args: ["--disable-blink-features=AutomationControlled"] } });
+/**
+ * The key's summary. Its counters add up over every test and every browser project of
+ * a run, so a test reads it before it starts and asserts on what its own visit added.
+ */
+function widgetSummary(): WidgetSummary {
+  return admin<WidgetSummary>(`/admin/keys/${e2eKeyId()}/widget`);
+}
 
 async function openHost(page: Page): Promise<void> {
   const q = new URLSearchParams({ key: apiKey(), endpoint: endpoint() });
@@ -38,6 +43,7 @@ async function openHost(page: Page): Promise<void> {
 }
 
 test("widget report correlates with the host page's /thumbmark call", async ({ page }) => {
+  const before = widgetSummary();
   const frameResponse = page.waitForResponse((r) => r.url().includes("/widget/v1/frame?"));
   const reportResponse = page.waitForResponse(
     (r) => r.url().endsWith("/widget/report") && r.request().method() === "POST",
@@ -73,18 +79,16 @@ test("widget report correlates with the host page's /thumbmark call", async ({ p
   expect(state.done.nonce).toBe(state.widgetNonce);
   expect((api.request().postDataJSON() as { nonce?: string }).nonce).toBe(state.widgetNonce);
 
-  const keyId = e2eKeyId();
-
   let summary: WidgetSummary | undefined;
   await expect
     .poll(
       () => {
-        summary = admin<WidgetSummary>(`/admin/keys/${keyId}/widget`);
+        summary = widgetSummary();
         return summary.matched;
       },
       { timeout: 10_000 },
     )
-    .toBeGreaterThanOrEqual(1);
+    .toBe(before.matched + 1);
   // Terminate mode observes JA4 on both connections, so nothing is unknown.
   expect(summary).toMatchObject({
     ip_mismatch: 0,
@@ -97,6 +101,7 @@ test("widget report correlates with the host page's /thumbmark call", async ({ p
 test("widget issues a token that verifies against the JWKS and siteverify once", async ({
   page,
 }) => {
+  const before = widgetSummary();
   const reportResponse = page.waitForResponse(
     (r) => r.url().endsWith("/widget/report") && r.request().method() === "POST",
   );
@@ -162,18 +167,25 @@ test("widget issues a token that verifies against the JWKS and siteverify once",
   expect(wrong.body.success).toBe(false);
   expect(wrong.body.error_codes).toEqual(["invalid-secret"]);
 
-  const summary = admin<WidgetSummary>(`/admin/keys/${keyId}/widget`);
-  expect(summary.pass).toBeGreaterThanOrEqual(1);
-  expect(summary.verified).toBeGreaterThanOrEqual(1);
-  expect(summary.replayed).toBeGreaterThanOrEqual(1);
+  const summary = widgetSummary();
+  expect(summary.pass).toBe(before.pass + 1);
+  expect(summary.verified).toBe(before.verified + 1);
+  expect(summary.replayed).toBe(before.replayed + 1);
 });
 
-test("an inconclusive report earns a token through the interactive step", async ({ page }) => {
+test("an inconclusive report earns a token through the interactive step", async ({
+  page,
+  browserName,
+}) => {
+  const before = widgetSummary();
   // Without Accept-Language the report scores missing_accept_language (danger 1),
   // above the e2e pass threshold of 0, so the server offers the interactive step.
+  // WebKit's network stack puts the header back when a route handler removes it, so
+  // there it is sent empty, which the server counts as missing too.
   await page.route("**/widget/report", (route) => {
     const headers = { ...route.request().headers() };
-    delete headers["accept-language"];
+    if (browserName === "webkit") headers["accept-language"] = "";
+    else delete headers["accept-language"];
     return route.continue({ headers });
   });
   const reportResponse = page.waitForResponse(
@@ -262,6 +274,6 @@ test("an inconclusive report earns a token through the interactive step", async 
   });
   expect(verified.body.interaction?.moves).toBeGreaterThanOrEqual(3);
 
-  const summary = admin<WidgetSummary>(`/admin/keys/${keyId}/widget`);
-  expect(summary.interactive).toBeGreaterThanOrEqual(1);
+  const summary = widgetSummary();
+  expect(summary.interactive).toBe(before.interactive + 1);
 });

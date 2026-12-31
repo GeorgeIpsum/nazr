@@ -2,7 +2,10 @@ import { expect, test } from "@playwright/test";
 import { apiKey, openDemo, proxiedEndpoint, run } from "./helpers";
 
 // Property 1 of the design (section 8.6): the server hashes exactly the components it returns.
-test("proxied mode behind an edge: server thumbmark equals the in-page hash", async ({ page }) => {
+test("proxied mode behind an edge: server thumbmark equals the in-page hash", async ({
+  page,
+  browserName,
+}) => {
   await openDemo(page, proxiedEndpoint());
   const first = await run(page);
 
@@ -21,7 +24,10 @@ test("proxied mode behind an edge: server thumbmark equals the in-page hash", as
   // header.order is the viewer's order as the edge reported it: lowercase, no edge-added names.
   const order = (first.components.header as { order?: string[] }).order ?? [];
   // Only a trusted edge report names host: Go keeps it out of the headers the sorted fallback uses.
-  expect(order[0]).toBe("host");
+  expect(order).toContain("host");
+  // Host is also the first line every browser here writes, except WebKit on Linux:
+  // libsoup writes it after the request's own headers.
+  if (!(browserName === "webkit" && process.platform === "linux")) expect(order[0]).toBe("host");
   expect(order).toContain("user-agent");
   expect(order).toEqual(order.map((n) => n.toLowerCase()));
   expect(order.filter((n) => n.startsWith("cloudfront-") || n === "x-origin-verify")).toEqual([]);

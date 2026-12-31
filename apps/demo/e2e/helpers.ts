@@ -3,6 +3,7 @@ import { expect, type Page } from "@playwright/test";
 export interface Result {
   thumbmark: string;
   visitorId?: string;
+  requestId?: string;
   components: Record<string, Record<string, unknown>>;
   info?: {
     visitor?: { isNew?: boolean; id?: string };
