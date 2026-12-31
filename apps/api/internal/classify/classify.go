@@ -55,6 +55,20 @@ var knownAutomationH2 = []string{
 	// curl 8.x (nghttp2) as observed against `nazr serve` in terminate mode
 	// (task-14 smoke): nghttp2 sends :scheme before :authority.
 	"3:100;4:10485760;2:0|1048510465|0|m,s,a,p",
+	// The entries below were recorded on 2026-12-31 against `nazr serve` in
+	// terminate mode (macOS 15.7.4, arm64); the byte captures are in
+	// testdata/captures.
+	//
+	// Node.js 26.15.1 fetch (undici 8.14.1, which negotiates h2 by itself).
+	"2:0;4:262144|458753|0|a,m,p,s",
+	// Node.js 26.15.1 node:http2 (nghttp2 1.71.0) with default settings: an
+	// empty SETTINGS frame and no WINDOW_UPDATE. The caller's own
+	// pseudo-headers come first, in the order of the headers object, then the
+	// ones Node fills in: `{":method", ":path"}` gives m,p,a,s.
+	"|0|0|m,p,a,s",
+	// The same client with `{":path"}` alone (the node-http2-path-first
+	// capture) or `{":path", ":method"}` (observed, no capture file).
+	"|0|0|p,m,a,s",
 }
 
 var browserFamilies = []string{"chrome", "edge", "firefox", "safari", "opera", "samsung", "brave"}

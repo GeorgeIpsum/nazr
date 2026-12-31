@@ -103,7 +103,7 @@ func (s *Store) UpgradeWidgetReport(ctx context.Context, keyID, id, verdict stri
 	if !(verdict == "interactive" && issuedAt != nil) && !(verdict == "interactive_failed" && issuedAt == nil) {
 		return WidgetReport{}, ErrInvalidUpgrade
 	}
-	if !validUUID(keyID) {
+	if !ValidUUID(keyID) {
 		return WidgetReport{}, ErrNotFound
 	}
 	r, err := scanWidgetReport(s.pool.QueryRow(ctx,
@@ -123,7 +123,7 @@ func (s *Store) UpgradeWidgetReport(ctx context.Context, keyID, id, verdict stri
 // verdict never earned a token (anything but pass or interactive) returns
 // ErrNotFound and does not count a replay.
 func (s *Store) MarkWidgetVerified(ctx context.Context, keyID, id string) (WidgetReport, error) {
-	if !validUUID(keyID) {
+	if !ValidUUID(keyID) {
 		return WidgetReport{}, ErrNotFound
 	}
 	r, err := scanWidgetReport(s.pool.QueryRow(ctx,
@@ -163,7 +163,7 @@ type WidgetCorrelation struct {
 // A missing report returns ErrNotFound.
 func (s *Store) WidgetReportCorrelation(ctx context.Context, keyID, id string, window time.Duration) (WidgetCorrelation, error) {
 	var out WidgetCorrelation
-	if !validUUID(keyID) {
+	if !ValidUUID(keyID) {
 		return out, ErrNotFound
 	}
 	var ip, ja4, ua *bool

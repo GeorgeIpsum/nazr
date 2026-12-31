@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"nazr/api/internal/auth"
 	"nazr/api/internal/ipintel"
 )
 
@@ -37,6 +39,12 @@ var (
 	edgeHeaderOrderTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nazr_edge_header_order_total", Help: "Header order source of fingerprinted requests in proxied mode (edge, fallback, sniffed).",
 	}, []string{"source"})
+	rateLimiterErrorsTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "nazr_rate_limiter_errors_total", Help: "Rate limiter failures. The request is allowed (fail open), so a rising count means limits are not enforced.",
+	})
+	storeErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nazr_store_errors_total", Help: "Store failures that did not fail the request, by operation: the request was answered and the write or lookup was lost.",
+	}, []string{"op"})
 	listStaleDesc = prometheus.NewDesc("nazr_list_stale",
 		"1 when an intelligence source is not loaded or its last refresh failed.", []string{"source"}, nil)
 )
@@ -65,8 +73,72 @@ func (listStaleCollector) Collect(ch chan<- prometheus.Metric) {
 
 func init() {
 	registry.MustRegister(requestsTotal, requestDuration, parseErrorsTotal, classificationTotal, edgeRequestsTotal, edgeHeaderOrderTotal,
+		rateLimiterErrorsTotal, storeErrorsTotal,
 		listStaleCollector{},
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	// Every op is exported at zero from the start. A series that first appears
+	// with the value 1 has no earlier sample, so increase() and rate() would
+	// not see the first error of a process.
+	for _, op := range storeErrorOps {
+		storeErrorsTotal.WithLabelValues(op)
+	}
+}
+
+// countingLimiter counts the errors of the limiter it wraps in
+// nazr_rate_limiter_errors_total and passes every result through, so each
+// caller, the auth middleware included, is counted in one place.
+type countingLimiter struct{ auth.Limiter }
+
+func (c countingLimiter) Allow(ctx context.Context, key string, perMinute int) (bool, time.Duration, error) {
+	ok, retry, err := c.Limiter.Allow(ctx, key, perMinute)
+	if err != nil {
+		rateLimiterErrorsTotal.Inc()
+	}
+	return ok, retry, err
+}
+
+// countLimiter wraps l in a countingLimiter; a nil limiter stays nil.
+func countLimiter(l auth.Limiter) auth.Limiter {
+	if l == nil {
+		return nil
+	}
+	return countingLimiter{l}
+}
+
+// countingResolver is the key resolver handed to the auth middleware. It
+// counts a failed key touch, which the middleware logs and ignores, in
+// nazr_store_errors_total. A failed lookup is not counted: it is answered 503.
+type countingResolver struct{ auth.KeyResolver }
+
+func (c countingResolver) TouchKey(ctx context.Context, id string) error {
+	err := c.KeyResolver.TouchKey(ctx, id)
+	if err != nil {
+		storeErrorsTotal.WithLabelValues(opTouchKey).Inc()
+	}
+	return err
+}
+
+// The op label values of nazr_store_errors_total.
+const (
+	opTouchKey             = "touch_key"
+	opInsertEvent          = "insert_event"
+	opDominantCanvasProbe  = "dominant_canvas_probe"
+	opUAJA4Families        = "ua_ja4_families"
+	opHasRecentEvent       = "has_recent_event"
+	opRecordUAJA4          = "record_ua_ja4"
+	opLogKeyLookup         = "log_key_lookup"
+	opInsertClientLog      = "insert_client_log"
+	opInsertWidgetReport   = "insert_widget_report"
+	opResolveWidgetVisitor = "resolve_widget_visitor"
+	opUpgradeWidgetReport  = "upgrade_widget_report"
+	opWidgetCorrelation    = "widget_report_correlation"
+)
+
+// storeErrorOps lists every op value; init exports each one at zero.
+var storeErrorOps = []string{
+	opTouchKey, opInsertEvent, opDominantCanvasProbe, opUAJA4Families, opHasRecentEvent, opRecordUAJA4,
+	opLogKeyLookup, opInsertClientLog, opInsertWidgetReport, opResolveWidgetVisitor, opUpgradeWidgetReport,
+	opWidgetCorrelation,
 }
 
 // NewMetricsHandler serves the nazr Prometheus registry. Mount it on the

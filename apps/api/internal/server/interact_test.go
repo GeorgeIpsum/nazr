@@ -292,8 +292,12 @@ func TestInteractStoreError(t *testing.T) {
 	ch, id, bits := seedOffer(t, e)
 	e.store.upgradeErr = errBoom
 	before := slices.Clone(e.store.reports)
+	counted := storeErrors(t, opUpgradeWidgetReport)
 	if out := postInteract(t, e, interactReqBody(t, ch, id, bits, cleanTrace())); out["verdict"] != "invalid" || len(out) != 1 {
 		t.Fatalf("outcome %v", out)
+	}
+	if got := storeErrors(t, opUpgradeWidgetReport) - counted; got != 1 {
+		t.Fatalf("store error counter rose by %v", got)
 	}
 	if !reflect.DeepEqual(before, e.store.reports) {
 		t.Fatalf("reports changed: %+v", e.store.reports)

@@ -331,6 +331,20 @@ func shutdown(servers []*http.Server, logger *slog.Logger) {
 	wg.Wait()
 }
 
+// pruneCutoffs returns the times before which retention deletes rows at now:
+// events (and widget reports), client logs, and frame visitors. A zero time
+// leaves that table alone, which is what a retention of zero or less gives
+// for events and logs. Frame visitors always follow the visitor match window.
+func pruneCutoffs(cfg config.Config, now time.Time) (events, logs, widgetVisitors time.Time) {
+	if cfg.EventRetention > 0 {
+		events = now.Add(-cfg.EventRetention)
+	}
+	if cfg.LogRetention > 0 {
+		logs = now.Add(-cfg.LogRetention)
+	}
+	return events, logs, now.Add(-cfg.VisitorMatchWindow)
+}
+
 // retention prunes old events (and client logs when LogRetention is set)
 // hourly. A zero retention disables that table: Prune with a zero cutoff
 // deletes nothing. Frame visitors are pruned once they are past the visitor
@@ -338,14 +352,8 @@ func shutdown(servers []*http.Server, logger *slog.Logger) {
 func retention(ctx context.Context, st *store.Store, cfg config.Config, logger *slog.Logger) {
 	prune := func() {
 		now := time.Now()
-		var events, logs time.Time
-		if cfg.EventRetention > 0 {
-			events = now.Add(-cfg.EventRetention)
-		}
-		if cfg.LogRetention > 0 {
-			logs = now.Add(-cfg.LogRetention)
-		}
-		n, err := st.Prune(ctx, events, logs, now.Add(-cfg.VisitorMatchWindow), pruneBatch)
+		events, logs, widgetVisitors := pruneCutoffs(cfg, now)
+		n, err := st.Prune(ctx, events, logs, widgetVisitors, pruneBatch)
 		if err != nil && ctx.Err() == nil {
 			logger.Error("retention prune failed", "err", err)
 		} else if n > 0 {

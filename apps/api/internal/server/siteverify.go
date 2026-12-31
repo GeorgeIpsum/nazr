@@ -124,7 +124,9 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key, err := s.Store.FindKeyBySecretHash(ctx, auth.HashKey(req.Secret))
+	// An unknown secret is remembered for a short time (auth.LookupSecret); a
+	// known one is read from the store every time.
+	key, err := auth.LookupSecret(ctx, s.KeyCache, s.Store, auth.HashKey(req.Secret))
 	if err != nil {
 		s.Logger.Error("server: siteverify key lookup failed", "err", err, "request_id", rid)
 		storeUnavailable(w, "key lookup unavailable")
@@ -136,6 +138,12 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.allowSiteverify(w, r, key) {
 		return
+	}
+	// Like auth.Middleware: a request that passed the limiter counts as use
+	// of the key, whatever the token turns out to be.
+	if err := s.Store.TouchKey(ctx, key.ID); err != nil {
+		storeErrorsTotal.WithLabelValues(opTouchKey).Inc()
+		s.Logger.Warn("server: siteverify touch key failed", "err", err, "request_id", rid)
 	}
 
 	claims, err := widgettoken.Parse(req.Token, func(kid string) (*ecdsa.PublicKey, bool) {
@@ -205,6 +213,7 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 	// degrades to an absent block instead of a 503.
 	corr, err := s.Store.WidgetReportCorrelation(ctx, key.ID, claims.ID, widgetMatchWindow)
 	if err != nil {
+		storeErrorsTotal.WithLabelValues(opWidgetCorrelation).Inc()
 		s.Logger.Error("server: siteverify correlation failed", "err", err, "request_id", rid)
 	} else {
 		out.Correlation = &correlationJSON{Matched: corr.Matched, IPMatch: corr.IPMatch, JA4Match: corr.JA4Match, UAMatch: corr.UAMatch,
@@ -213,15 +222,11 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// allowSiteverify applies the key's rate limit like auth.Middleware: the
-// key's own rate else the default, failing open on a limiter error. A denied
-// request is answered 429 and false is returned.
+// allowSiteverify applies the key's rate limit as auth.Middleware does
+// (auth.AllowKey), failing open on a limiter error. A denied request is
+// answered 429 and false is returned.
 func (s *server) allowSiteverify(w http.ResponseWriter, r *http.Request, key *store.APIKey) bool {
-	rate := s.Cfg.DefaultRateLimit
-	if key.RateLimitPerMinute != nil {
-		rate = *key.RateLimitPerMinute
-	}
-	ok, retry, err := s.Limiter.Allow(r.Context(), key.ID, rate)
+	ok, retry, err := auth.AllowKey(r.Context(), s.Limiter, key, s.Cfg.DefaultRateLimit)
 	if err != nil {
 		s.Logger.Warn("server: rate limiter failed, allowing siteverify", "err", err, "request_id", requestIDFrom(r.Context()))
 		return true

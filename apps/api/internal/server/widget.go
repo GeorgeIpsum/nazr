@@ -436,6 +436,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 		if errors.Is(err, store.ErrDuplicateReport) {
 			return invalid
 		}
+		storeErrorsTotal.WithLabelValues(opInsertWidgetReport).Inc()
 		s.Logger.Error("server: insert widget report failed", "err", err, "request_id", requestIDFrom(ctx))
 		if verdict == verdictPass {
 			// A store outage must not mint credentials.

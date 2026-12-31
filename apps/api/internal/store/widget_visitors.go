@@ -29,7 +29,7 @@ type WidgetVisitor struct{ ID, Source string }
 // under another key returns ErrNotFound and writes nothing. Page visitors
 // (the visitors table) are never read or written.
 func (s *Store) ResolveWidgetVisitor(ctx context.Context, in WidgetVisitorInput) (WidgetVisitor, error) {
-	if in.DeviceHash == "" || !validUUID(in.KeyID) {
+	if in.DeviceHash == "" || !ValidUUID(in.KeyID) {
 		return WidgetVisitor{}, ErrNotFound
 	}
 	tx, err := s.pool.Begin(ctx)

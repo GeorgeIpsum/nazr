@@ -1,7 +1,10 @@
 package classify
 
 import (
+	"encoding/json"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"nazr/api/internal/ipintel"
@@ -141,6 +144,77 @@ func TestCurlObservedH2Pinned(t *testing.T) {
 	}
 	if !slices.Contains(knownAutomationH2, "3:100;4:10485760;2:0|1048510465|0|m,p,a,s") {
 		t.Fatal("documented curl h2 fingerprint missing")
+	}
+}
+
+// TestRecordedClientsH2 reads the fingerprints of the clients recorded in
+// testdata/captures: the browsers must not be in the automation set, and
+// curl, Go and Node must be.
+func TestRecordedClientsH2(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/captures/expected.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string]struct {
+		H2 string `json:"h2"`
+	}
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	browsers, automation := 0, 0
+	for name, c := range recorded {
+		if c.H2 == "" {
+			t.Fatalf("%s: no h2 fingerprint", name)
+		}
+		in := clean()
+		in.H2Fingerprint = c.H2
+		got := Classify(in).Signals["h2_automation"]
+		browser := strings.HasPrefix(name, "chromium-") || strings.HasPrefix(name, "firefox-") || strings.HasPrefix(name, "webkit-")
+		if browser {
+			browsers++
+		} else {
+			automation++
+		}
+		if got == browser {
+			t.Errorf("%s (%s): h2_automation = %v", name, c.H2, got)
+		}
+	}
+	if browsers != 3 || automation != 5 {
+		t.Fatalf("%d browser and %d automation captures, want 3 and 5", browsers, automation)
+	}
+}
+
+func TestNodeH2Pinned(t *testing.T) {
+	// Recorded from Node.js 26.15.1 against `nazr serve` in terminate mode.
+	for _, f := range []string{
+		"2:0;4:262144|458753|0|a,m,p,s", // fetch (undici)
+		"|0|0|m,p,a,s",                  // node:http2, :method then :path
+		"|0|0|p,m,a,s",                  // node:http2, :path first
+	} {
+		if !slices.Contains(knownAutomationH2, f) {
+			t.Errorf("%q missing from the automation set", f)
+		}
+	}
+	// A fingerprint that only resembles one is not flagged: the match is exact.
+	in := clean()
+	in.H2Fingerprint = "|0|0|m,a,s,p"
+	if Classify(in).Signals["h2_automation"] {
+		t.Error("an unrecorded pseudo-header order was flagged")
+	}
+	// The set has no duplicate, and none of its entries is a browser preface
+	// of the h2fp tests.
+	for i, f := range knownAutomationH2 {
+		if slices.Contains(knownAutomationH2[i+1:], f) {
+			t.Errorf("%q is listed twice", f)
+		}
+	}
+	for _, f := range []string{
+		"1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+		"1:65536;4:131072;5:16384|12517377|3:0:0:201,5:0:0:101,7:0:0:1,9:0:7:1,11:0:3:1,13:0:0:241|m,p,a,s",
+	} {
+		if slices.Contains(knownAutomationH2, f) {
+			t.Errorf("browser preface %q is in the automation set", f)
+		}
 	}
 }
 

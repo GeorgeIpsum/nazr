@@ -99,16 +99,20 @@ func New(d Deps) http.Handler {
 	if d.Rand == nil {
 		d.Rand = rand.Float64
 	}
+	// Every limiter call, the auth middleware's included, goes through the
+	// counting wrapper.
+	d.Limiter = countLimiter(d.Limiter)
+	keys := countingResolver{d.Store}
 	setStatusSource(d.Intel)
 	s := &server{Deps: d, edgeCfg: newEdgeConfig(d.Cfg)}
 	mux := http.NewServeMux()
 
-	authMW := auth.Middleware(d.Store, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache)
+	authMW := auth.Middleware(keys, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache)
 	thumb := s.globalCORS(s.bodyLimit(authMW(s.keyCORS(http.HandlerFunc(s.handleThumbmark)))))
 	mux.Handle("POST /thumbmark", s.route("thumbmark", thumb))
 	mux.Handle("OPTIONS /thumbmark", s.route("preflight", http.HandlerFunc(s.preflight)))
 	// The widget frame runs on nazr's own origin, so origin scoping is skipped.
-	reportMW := auth.MiddlewareOpts(d.Store, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache, auth.MiddlewareOptions{SkipOrigin: true})
+	reportMW := auth.MiddlewareOpts(keys, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache, auth.MiddlewareOptions{SkipOrigin: true})
 	mux.Handle("POST /widget/report", s.route("widget_report", s.bodyLimit(reportMW(http.HandlerFunc(s.handleWidgetReport)))))
 	mux.Handle("POST /widget/interact", s.route("widget_interact", s.bodyLimit(reportMW(http.HandlerFunc(s.handleInteract)))))
 	mux.Handle("POST /beacon", s.route("beacon", s.globalCORS(http.HandlerFunc(s.handleBeacon))))

@@ -324,7 +324,11 @@ func TestSiteverifyMatrix(t *testing.T) {
 		e := newSiteverifyEnv(t, nil, nil)
 		e.store.correlationErr = errBoom
 		id := e.seedReport(&svIP, "")
+		counted := storeErrors(t, opWidgetCorrelation)
 		status, got := e.verify(t, map[string]string{"secret": e.secret, "token": svToken(t, testSigningKey, keyID, id)})
+		if rose := storeErrors(t, opWidgetCorrelation) - counted; rose != 1 {
+			t.Fatalf("store error counter rose by %v", rose)
+		}
 		if status != 200 || got["success"] != true || got["hostname"] != svHostname || got["verdict"] != "pass" ||
 			got["challenge_ts"] == nil || got["classification"] == nil || got["signals"] == nil ||
 			!reflect.DeepEqual(got["error_codes"], []any{}) {
@@ -618,4 +622,199 @@ func TestSiteverifyCorrelationPage(t *testing.T) {
 			t.Fatalf("%s %v without a match", field, v)
 		}
 	}
+}
+
+// siteverify counts as use of the key once the secret is accepted and the
+// limiter passed, whatever the token turns out to be, as the auth middleware
+// does for x-api-key requests.
+func TestSiteverifyTouchesKey(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		e := newSiteverifyEnv(t, nil, nil)
+		id := e.seedReport(&svIP, "")
+		status, got := e.verify(t, map[string]string{"secret": e.secret, "token": svToken(t, testSigningKey, keyID, id)})
+		if status != 200 || got["success"] != true {
+			t.Fatalf("status %d body %v", status, got)
+		}
+		if !reflect.DeepEqual(e.store.touches, []string{keyID}) {
+			t.Fatalf("touches %v", e.store.touches)
+		}
+	})
+	t.Run("invalid token", func(t *testing.T) {
+		e := newSiteverifyEnv(t, nil, nil)
+		status, got := e.verify(t, map[string]string{"secret": e.secret, "token": "not-a-token"})
+		wantFailure(t, status, got, 200, "invalid-token")
+		if !reflect.DeepEqual(e.store.touches, []string{keyID}) {
+			t.Fatalf("touches %v", e.store.touches)
+		}
+	})
+	t.Run("unknown secret", func(t *testing.T) {
+		e := newSiteverifyEnv(t, nil, nil)
+		other, _, _ := auth.GenerateSecret()
+		status, got := e.verify(t, map[string]string{"secret": other, "token": "x"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+		if e.store.touchCount() != 0 {
+			t.Fatalf("touches %v", e.store.touches)
+		}
+	})
+	t.Run("malformed secret", func(t *testing.T) {
+		e := newSiteverifyEnv(t, nil, nil)
+		status, got := e.verify(t, map[string]string{"secret": "nope", "token": "x"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+		if e.store.touchCount() != 0 || e.store.secretCalls != 0 {
+			t.Fatalf("touches %v secret lookups %d", e.store.touches, e.store.secretCalls)
+		}
+	})
+	t.Run("revoked key", func(t *testing.T) {
+		e := newSiteverifyEnv(t, func(_ *config.Config, s *fakeStore) {
+			now := testNow
+			s.byID[keyID].RevokedAt = &now
+		}, nil)
+		status, got := e.verify(t, map[string]string{"secret": e.secret, "token": "x"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+		if e.store.touchCount() != 0 {
+			t.Fatalf("touches %v", e.store.touches)
+		}
+	})
+	t.Run("rate limited", func(t *testing.T) {
+		e := newSiteverifyEnv(t, func(_ *config.Config, s *fakeStore) {
+			one := 1
+			s.byID[keyID].RateLimitPerMinute = &one
+		}, nil)
+		body := string(marshal(t, map[string]string{"secret": e.secret, "token": "not-a-token"}))
+		if w := e.do(svReq(body)); w.Code != 200 {
+			t.Fatalf("first %d", w.Code)
+		}
+		wantError(t, e.do(svReq(body)), 429, "rate_limited")
+		if e.store.touchCount() != 1 {
+			t.Fatalf("touches %v: a denied request must not touch", e.store.touches)
+		}
+	})
+	t.Run("touch error is logged, counted and ignored", func(t *testing.T) {
+		logs := &syncBuffer{}
+		plain, hash, prefix := auth.GenerateSecret()
+		e := newEnvFull(t, func(_ *config.Config, s *fakeStore) {
+			if err := s.SetKeySecret(context.Background(), keyID, hash, prefix); err != nil {
+				t.Fatal(err)
+			}
+			s.touchErr = errBoom
+		}, nil, nil, widgettoken.NewStaticKeyring(testSigningKey), logs)
+		sv := svEnv{env: e, secret: plain}
+		id := sv.seedReport(&svIP, "")
+		counted := storeErrors(t, opTouchKey)
+		status, got := sv.verify(t, map[string]string{"secret": plain, "token": svToken(t, testSigningKey, keyID, id)})
+		if status != 200 || got["success"] != true {
+			t.Fatalf("status %d body %v", status, got)
+		}
+		if rose := storeErrors(t, opTouchKey) - counted; rose != 1 {
+			t.Fatalf("store error counter rose by %v", rose)
+		}
+		if !strings.Contains(logs.String(), "siteverify touch key failed") {
+			t.Fatalf("not logged: %s", logs.String())
+		}
+	})
+}
+
+// An unknown secret is remembered by the key cache for a short time, so a
+// caller repeating it costs one store query. A known secret is read from the
+// store every time, so rotation and revocation take effect at once.
+func TestSiteverifySecretNegativeCache(t *testing.T) {
+	withCache := func(t *testing.T) svEnv {
+		t.Helper()
+		plain, hash, prefix := auth.GenerateSecret()
+		e := newEnvFull(t, func(c *config.Config, s *fakeStore) {
+			c.AdminToken = "s3cret"
+			if err := s.SetKeySecret(context.Background(), keyID, hash, prefix); err != nil {
+				t.Fatal(err)
+			}
+		}, auth.NewKeyCache(time.Minute, nil), nil, widgettoken.NewStaticKeyring(testSigningKey), nil)
+		return svEnv{env: e, secret: plain}
+	}
+
+	t.Run("repeated unknown secret makes one store call", func(t *testing.T) {
+		e := withCache(t)
+		other, _, _ := auth.GenerateSecret()
+		for i := range 3 {
+			status, got := e.verify(t, map[string]string{"secret": other, "token": "x"})
+			wantFailure(t, status, got, 401, "invalid-secret")
+			if e.store.secretCalls != 1 {
+				t.Fatalf("request %d: %d secret lookups, want 1", i+1, e.store.secretCalls)
+			}
+		}
+		// A different unknown secret is its own entry.
+		third, _, _ := auth.GenerateSecret()
+		status, got := e.verify(t, map[string]string{"secret": third, "token": "x"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+		if e.store.secretCalls != 2 {
+			t.Fatalf("%d secret lookups, want 2", e.store.secretCalls)
+		}
+	})
+
+	t.Run("without a key cache every request asks the store", func(t *testing.T) {
+		e := newSiteverifyEnv(t, nil, nil)
+		other, _, _ := auth.GenerateSecret()
+		for range 2 {
+			status, got := e.verify(t, map[string]string{"secret": other, "token": "x"})
+			wantFailure(t, status, got, 401, "invalid-secret")
+		}
+		if e.store.secretCalls != 2 {
+			t.Fatalf("%d secret lookups, want 2", e.store.secretCalls)
+		}
+	})
+
+	t.Run("known secret is never cached", func(t *testing.T) {
+		e := withCache(t)
+		for i := range 2 {
+			status, got := e.verify(t, map[string]string{"secret": e.secret, "token": "not-a-token"})
+			wantFailure(t, status, got, 200, "invalid-token")
+			if e.store.secretCalls != i+1 {
+				t.Fatalf("request %d: %d secret lookups", i+1, e.store.secretCalls)
+			}
+		}
+	})
+
+	t.Run("rotated secret stops working at once and the new one works", func(t *testing.T) {
+		e := withCache(t)
+		status, got := e.verify(t, map[string]string{"secret": e.secret, "token": "not-a-token"})
+		wantFailure(t, status, got, 200, "invalid-token")
+
+		r := httptest.NewRequest(http.MethodPost, "/admin/keys/"+keyID+"/secret", nil)
+		r.Header.Set("Authorization", "Bearer s3cret")
+		w := e.do(r)
+		if w.Code != 200 {
+			t.Fatalf("rotate %d: %s", w.Code, w.Body.String())
+		}
+		var rotated map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &rotated); err != nil {
+			t.Fatal(err)
+		}
+		status, got = e.verify(t, map[string]string{"secret": e.secret, "token": "not-a-token"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+		status, got = e.verify(t, map[string]string{"secret": rotated["secret"], "token": "not-a-token"})
+		wantFailure(t, status, got, 200, "invalid-token")
+	})
+
+	t.Run("revoked key stops working at once", func(t *testing.T) {
+		e := withCache(t)
+		status, got := e.verify(t, map[string]string{"secret": e.secret, "token": "not-a-token"})
+		wantFailure(t, status, got, 200, "invalid-token")
+		if err := e.store.RevokeKey(context.Background(), keyID); err != nil {
+			t.Fatal(err)
+		}
+		status, got = e.verify(t, map[string]string{"secret": e.secret, "token": "not-a-token"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+	})
+
+	t.Run("store error is not remembered", func(t *testing.T) {
+		e := withCache(t)
+		other, _, _ := auth.GenerateSecret()
+		body := string(marshal(t, map[string]string{"secret": other, "token": "x"}))
+		e.store.findErr = errBoom
+		wantError(t, e.do(svReq(body)), 503, "store_unavailable")
+		e.store.findErr = nil
+		status, got := e.verify(t, map[string]string{"secret": other, "token": "x"})
+		wantFailure(t, status, got, 401, "invalid-secret")
+		if e.store.secretCalls != 2 {
+			t.Fatalf("%d secret lookups, want 2", e.store.secretCalls)
+		}
+	})
 }
