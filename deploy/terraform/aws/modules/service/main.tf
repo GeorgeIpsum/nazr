@@ -14,13 +14,20 @@ locals {
   create_ecr = !strcontains(var.image, "/")
   image      = local.create_ecr ? "${aws_ecr_repository.this[0].repository_url}:${var.image}" : var.image
 
-  secret_arns = compact([
-    var.database_url_secret_arn,
-    var.tls_cert_secret_arn,
-    var.tls_key_secret_arn,
-    var.admin_token_secret_arn,
-    var.maxmind_secret_arn,
-  ])
+  # A valueFrom may end in :<json-key>:<version-stage>:<version-id>; IAM wants
+  # the secret ARN alone, which is its first seven colon-separated fields.
+  extra_secret_arns = [for v in values(var.extra_secrets) : join(":", slice(split(":", v), 0, 7))]
+
+  secret_arns = distinct(concat(
+    compact([
+      var.database_url_secret_arn,
+      var.tls_cert_secret_arn,
+      var.tls_key_secret_arn,
+      var.admin_token_secret_arn,
+      var.maxmind_secret_arn,
+    ]),
+    local.extra_secret_arns,
+  ))
 }
 
 resource "aws_ecs_cluster" "this" {

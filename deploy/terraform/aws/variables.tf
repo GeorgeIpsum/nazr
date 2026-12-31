@@ -71,6 +71,40 @@ variable "db_allocated_storage" {
   default     = 20
 }
 
+variable "db_multi_az" {
+  description = "Run RDS with a standby in a second AZ (automatic failover, about twice the instance cost). Changing it does not replace the instance; RDS makes the change in the next maintenance window, because the module does not set apply_immediately."
+  type        = bool
+  default     = false
+}
+
+variable "db_deletion_protection" {
+  description = "RDS deletion protection. Off by default so an evaluation stack can be destroyed; turn it on for anything holding real data, and off again (with an apply) before a destroy."
+  type        = bool
+  default     = false
+}
+
+variable "db_backup_retention_days" {
+  description = "Days RDS keeps automated backups (0 to 35). 0 turns automated backups off."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.db_backup_retention_days >= 0 && var.db_backup_retention_days <= 35 && floor(var.db_backup_retention_days) == var.db_backup_retention_days
+    error_message = "db_backup_retention_days must be a whole number from 0 to 35."
+  }
+}
+
+variable "log_retention_days" {
+  description = "Days CloudWatch Logs keeps the task logs. One of the values CloudWatch accepts; 0 keeps them forever."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = contains([0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653], var.log_retention_days)
+    error_message = "log_retention_days must be 0 (never expire) or one of 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653."
+  }
+}
+
 variable "enable_redis" {
   description = "Create a single-node ElastiCache Redis and set NAZR_REDIS_URL (shared rate limiter and key cache across tasks)."
   type        = bool
@@ -228,6 +262,50 @@ variable "extra_env" {
   description = "Extra plain environment variables for the container (e.g. { NAZR_LOG_LEVEL = \"debug\" }). Overrides the module's own values on conflict. Do not put secrets here."
   type        = map(string)
   default     = {}
+}
+
+variable "extra_secrets" {
+  description = "Extra secret environment variables for the container: variable name to a Secrets Manager secret ARN, optionally followed by :<json-key>:: to pick one key of a JSON secret (e.g. { NAZR_JA4DB_TOKEN = \"arn:aws:secretsmanager:us-east-1:123456789012:secret:nazr/ja4db-AbCdEf\" }). The task execution role is allowed to read exactly these secrets. A name also present in extra_env or among the module's plain variables is delivered as the secret only. Secrets encrypted with a customer-managed KMS key are not supported."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    # Seven colon-separated fields, or ten: ECS takes the three trailing fields
+    # (json key, version stage, version id) all together or not at all. One
+    # regex, so the check does not depend on && skipping an out-of-range index
+    # (Terraform before 1.12 evaluates both sides).
+    condition = alltrue([
+      for arn in values(var.extra_secrets) : can(regex("^arn:[^:]+:secretsmanager:[^:]+:[^:]+:secret:[^:]+(:[^:]*:[^:]*:[^:]*)?$", arn))
+    ])
+    error_message = "extra_secrets values must be Secrets Manager secret ARNs (arn:<partition>:secretsmanager:<region>:<account>:secret:<name>), optionally followed by :<json-key>:: (all three colons)."
+  }
+
+  validation {
+    condition = length(setintersection(keys(var.extra_secrets), [
+      "NAZR_DATABASE_URL", "NAZR_TLS_CERT_PEM", "NAZR_TLS_KEY_PEM", "NAZR_ADMIN_TOKEN",
+      "NAZR_MAXMIND_ACCOUNT_ID", "NAZR_MAXMIND_LICENSE_KEY",
+    ])) == 0
+    error_message = "extra_secrets cannot set NAZR_DATABASE_URL, NAZR_TLS_CERT_PEM, NAZR_TLS_KEY_PEM, NAZR_ADMIN_TOKEN, NAZR_MAXMIND_ACCOUNT_ID or NAZR_MAXMIND_LICENSE_KEY: the module sets them itself."
+  }
+}
+
+variable "generate_ip_hash_salt" {
+  description = "Generate a random NAZR_IP_HASH_SALT, keep it in a Secrets Manager secret and inject it. Off by default because the salt is part of every ip_identifier and stored IP hash: turning it on for a deployment that already has data changes all of them once. Turn it on when creating a deployment and leave it on. To supply your own salt, leave this off and use extra_secrets. Rejected while NAZR_IP_HASH_SALT is in extra_secrets or extra_env."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !(var.generate_ip_hash_salt && contains(keys(var.extra_secrets), "NAZR_IP_HASH_SALT"))
+    error_message = "Set generate_ip_hash_salt or put NAZR_IP_HASH_SALT in extra_secrets, not both."
+  }
+
+  # A generated salt would be delivered in place of the plain one (a name that
+  # is a secret is dropped from the plain environment), which would change the
+  # salt of a running deployment without a word.
+  validation {
+    condition     = !(var.generate_ip_hash_salt && contains(keys(var.extra_env), "NAZR_IP_HASH_SALT"))
+    error_message = "extra_env already sets NAZR_IP_HASH_SALT, and generate_ip_hash_salt would replace it with a new salt, changing every ip_identifier. To keep that salt, leave generate_ip_hash_salt off (and move the salt to a secret in extra_secrets); to replace it, remove it from extra_env first."
+  }
 }
 
 variable "tags" {

@@ -1,0 +1,18 @@
+# Example override: a Prometheus container on the stack's network that scrapes
+# nazr and evaluates alerts.example.yml. Copy and adjust; it is not part of
+# the default stack and the smoke script does not use it.
+#   docker compose -f docker-compose.yml -f compose.prometheus.example.yml up -d
+# Prometheus is then on http://127.0.0.1:9091 (9090 on the host is nazr's own
+# metrics port). There is no Alertmanager here: firing alerts are shown on the
+# Alerts page only. Its data is kept in the container and lost with it.
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    volumes:
+      - ./prometheus.example.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.example.yml:/etc/prometheus/alerts.example.yml:ro
+    ports:
+      - "127.0.0.1:9091:9090"
+    depends_on:
+      - api
+    restart: unless-stopped

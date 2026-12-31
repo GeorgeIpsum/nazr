@@ -13,7 +13,9 @@ services:
     image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
     environment:
       POSTGRES_USER: nazr
-      POSTGRES_PASSWORD: nazr
+      # Applied only when the pgdata volume is first initialised. It goes into the URL below
+      # unescaped, so keep it to letters, digits and - . _ ~
+      POSTGRES_PASSWORD: ${NAZR_POSTGRES_PASSWORD:-nazr}
       POSTGRES_DB: nazr
     volumes:
       # Postgres 18 and later keep their data under /var/lib/postgresql/<major>/docker.
@@ -48,7 +50,10 @@ services:
 
   api:
     build:
-      context: ../../apps/api
+      # The repository root, so the image can carry LICENSE and NOTICE;
+      # apps/api/Dockerfile.dockerignore keeps the context small.
+      context: ../..
+      dockerfile: apps/api/Dockerfile
       args:
         VERSION: ${NAZR_VERSION:-dev}
     image: nazr-api:${NAZR_VERSION:-dev}
@@ -56,7 +61,7 @@ services:
       - path: .env
         required: false
     environment:
-      NAZR_DATABASE_URL: ${NAZR_DATABASE_URL:-postgres://nazr:nazr@postgres:5432/nazr?sslmode=disable}
+      NAZR_DATABASE_URL: ${NAZR_DATABASE_URL:-postgres://nazr:${NAZR_POSTGRES_PASSWORD:-nazr}@postgres:5432/nazr?sslmode=disable}
       NAZR_TLS_MODE: ${NAZR_TLS_MODE:-terminate}
       NAZR_TLS_CERT_FILE: ${NAZR_TLS_CERT_FILE:-/certs/cert.pem}
       NAZR_TLS_KEY_FILE: ${NAZR_TLS_KEY_FILE:-/certs/key.pem}
@@ -66,6 +71,7 @@ services:
       NAZR_LOG_FORMAT: ${NAZR_LOG_FORMAT:-json}
       NAZR_HTTP_ADDR: ${NAZR_HTTP_ADDR:-:80}
       NAZR_REDIS_URL: ${NAZR_REDIS_URL:-}
+      NAZR_ADMIN_TOKEN: ${NAZR_ADMIN_TOKEN:-} # empty leaves the /admin routes off (404)
     ports:
       - "443:443"
       - "80:80"

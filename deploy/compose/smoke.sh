@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end smoke test for the compose stack. Assumes the stack is already up
 # (docker compose -f deploy/compose/docker-compose.yml up -d --build).
-# The third pass restarts the API from compose.proxied.yml (proxied mode on plain HTTP, port 8080).
+# The second pass restarts the API with Redis and an admin token, the third from compose.proxied.yml
+# (proxied mode on plain HTTP, port 8080) and the fourth from compose.plain.yml (plain HTTP, port 8080).
 # The stack is torn down on exit (down -v); KEEP=1 leaves it running.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -77,6 +78,59 @@ check_widget() {
   [ "$code" = 401 ] || fail "[base] bogus siteverify status $code: $b"
   echo "$b" | jq -e '.error_codes == ["invalid-secret"]' >/dev/null || fail "[base] bogus siteverify body: $b"
   ok "[base] siteverify bogus secret 401 invalid-secret"
+
+  b=$(curl -sk -w '\n%{http_code}' -X POST https://localhost/widget/interact -H "x-api-key: $key" \
+    -H 'content-type: application/json' --data '{"challenge":"x.y","pow":"0","trace":{}}')
+  code=${b##*$'\n'}; b=${b%$'\n'*}
+  [ "$code" = 200 ] || fail "[base] widget interact status $code: $b"
+  echo "$b" | jq -e '.verdict == "invalid" and (has("token") | not)' >/dev/null || fail "[base] widget interact body: $b"
+  ok "[base] widget interact 200 verdict=invalid, no token"
+}
+
+# The routes that need no key: liveness, the port 80 redirect, the admin routes with no token
+# configured, and the two endpoints that swallow whatever a client sends.
+check_surface() {
+  local b code
+  b=$(curl -sk -w '\n%{http_code}' https://localhost/healthz)
+  code=${b##*$'\n'}; b=${b%$'\n'*}
+  [ "$code" = 200 ] && [ "$b" = ok ] || fail "[base] /healthz answered $code: $b"
+  ok "[base] /healthz 200 ok"
+
+  b=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' 'http://localhost/thumbmark?smoke=1') || fail "[base] port 80 did not answer"
+  [ "$b" = '308 https://localhost/thumbmark?smoke=1' ] || fail "[base] port 80 answered '$b', expected a 308 to https://localhost/thumbmark?smoke=1"
+  ok "[base] port 80 redirects to https with a 308"
+
+  # The token the redis pass configures, so a 404 says the routes are off and not that the token is wrong.
+  # It is sent from the variable: gitleaks reports a literal bearer token in a curl command.
+  b=$(curl -sk -w '\n%{http_code}' https://localhost/admin/keys -H "authorization: Bearer $ADMIN_TOKEN")
+  code=${b##*$'\n'}; b=${b%$'\n'*}
+  [ "$code" = 404 ] || fail "[base] /admin/keys answered $code, expected 404 with no admin token (is NAZR_ADMIN_TOKEN set in .env or the environment?): $b"
+  ok "[base] /admin/keys 404 with no admin token configured"
+
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/beacon -H 'content-type: text/plain' --data 'not json')
+  [ "$code" = 204 ] || fail "[base] /beacon with a malformed body answered $code, expected 204"
+  ok "[base] /beacon malformed body 204"
+
+  code=$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/log -H 'content-type: text/plain' --data 'not json')
+  [ "$code" = 204 ] || fail "[base] /log with a malformed body answered $code, expected 204"
+  ok "[base] /log malformed body 204"
+}
+
+# The redis pass also sets NAZR_ADMIN_TOKEN, so the admin routes exist there.
+check_admin() {
+  local token="$1" wrong="wrong-$1" b code
+  b=$(curl -sk -w '\n%{http_code}' https://localhost/admin/keys -H "authorization: Bearer $token")
+  code=${b##*$'\n'}; b=${b%$'\n'*}
+  [ "$code" = 200 ] || fail "[admin] /admin/keys with the token answered $code: $b"
+  echo "$b" | jq -e 'any(.[]; .label == "smoke-base") and all(.[]; (has("key") or has("secret")) | not)' >/dev/null ||
+    fail "[admin] /admin/keys does not list the smoke-base key, or returns a plaintext: $b"
+  ok "[admin] /admin/keys with the token lists the keys without plaintexts"
+
+  code=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/admin/keys)
+  [ "$code" = 403 ] || fail "[admin] /admin/keys without a token answered $code, expected 403"
+  code=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/admin/keys -H "authorization: Bearer $wrong")
+  [ "$code" = 403 ] || fail "[admin] /admin/keys with a wrong token answered $code, expected 403"
+  ok "[admin] /admin/keys 403 without the token and with a wrong one"
 }
 
 check_api() {
@@ -114,6 +168,7 @@ check_api() {
     grep -q nazr_requests_total <<<"$m" || fail "[$pass] /metrics lacks nazr_requests_total"
     ok "[$pass] /metrics has nazr_requests_total"
     check_widget "$key" "$secret"
+    check_surface
   fi
   # Captured first: at the end of a pipe grep -q can stop the writer, and pipefail then hides the match.
   logs=$("${COMPOSE[@]}" logs api 2>&1) || fail "[$pass] could not read the API logs: $logs"
@@ -123,11 +178,14 @@ check_api() {
   ok "[$pass] no 'permission denied' in API logs"
 }
 
+# Set for the API only in the redis pass; the base pass sends it to routes that must be off.
+ADMIN_TOKEN=smoke-admin-token
 check_api base
 
 echo "--- redis pass ---"
-out=$(NAZR_REDIS_URL=redis://redis:6379 "${COMPOSE[@]}" --profile redis up -d 2>&1) || fail "[redis] could not start the redis pass: $out"
+out=$(NAZR_REDIS_URL=redis://redis:6379 NAZR_ADMIN_TOKEN=$ADMIN_TOKEN "${COMPOSE[@]}" --profile redis up -d 2>&1) || fail "[redis] could not start the redis pass: $out"
 check_api redis
+check_admin "$ADMIN_TOKEN"
 keys=$("${COMPOSE[@]}" exec -T redis redis-cli dbsize | tr -dc '0-9')
 [ "${keys:-0}" -ge 1 ] || fail "[redis] redis dbsize is ${keys:-empty}, expected >= 1"
 ok "[redis] redis dbsize=$keys"
@@ -196,5 +254,37 @@ PROXIED=(docker compose -f docker-compose.yml -f compose.proxied.yml)
 export NAZR_PROXY_SECRET_HEADER=x-origin-verify NAZR_PROXY_SECRET=smoke-smoke-smoke-smoke NAZR_CLIENT_ADDR_HEADER=x-client-addr
 out=$("${PROXIED[@]}" up -d 2>&1) || fail "[proxied] could not start the API from compose.proxied.yml: $out"
 check_proxied
+
+check_plain() {
+  local url=http://localhost:8080 b created key r logs
+  wait_ready "$url" || fail "[plain] /readyz did not return 200 within 90s"
+  b=$(curl -s "$url/readyz")
+  echo "$b" | jq -e '.tls_mode == "plain" and .store == "ok"' >/dev/null || fail "[plain] /readyz body: $b"
+  ok "[plain] /readyz 200, tls_mode=plain"
+
+  created=$("${PLAIN[@]}" exec -T api /nazr keys create --label smoke-plain)
+  key=$(echo "$created" | sed -n 1p | tr -d '\r\n')
+  [ -n "$key" ] || fail "[plain] could not create API key"
+  ok "[plain] key created"
+
+  r=$(curl -s -X POST "$url/thumbmark" -H "x-api-key: $key" -H 'content-type: application/json' --data-binary "@$BODY")
+  echo "$r" | jq -e '(.thumbmark | test("^[0-9a-f]{32}$")) and (.components | (has("tls") or has("h2")) | not)' >/dev/null ||
+    fail "[plain] thumbmark format, or a tls or h2 component on plain HTTP: $r"
+  ok "[plain] thumbmark is 32 hex, no tls or h2 component"
+
+  logs=$("${PLAIN[@]}" logs api 2>&1) || fail "[plain] could not read the API logs: $logs"
+  if grep -q 'permission denied' <<<"$logs"; then
+    fail "[plain] 'permission denied' found in API logs"
+  fi
+  ok "[plain] no 'permission denied' in API logs"
+}
+
+echo "--- plain pass ---"
+PLAIN=(docker compose -f docker-compose.yml -f compose.plain.yml)
+# The proxied pass exported an edge secret and its header. compose.plain.yml does not pass them
+# on, but unset them so that nothing of the proxied pass can reach this one.
+unset NAZR_PROXY_SECRET_HEADER NAZR_PROXY_SECRET NAZR_CLIENT_ADDR_HEADER
+out=$("${PLAIN[@]}" up -d 2>&1) || fail "[plain] could not start the API from compose.plain.yml: $out"
+check_plain
 
 echo "RESULT: PASS ($PASSED checks)"

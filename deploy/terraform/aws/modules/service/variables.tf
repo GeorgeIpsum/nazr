@@ -123,6 +123,12 @@ variable "extra_env" {
   default     = {}
 }
 
+variable "extra_secrets" {
+  description = "Extra secret environment variables: name to a Secrets Manager secret ARN, optionally followed by :<json-key>::. A name here is removed from the plain environment."
+  type        = map(string)
+  default     = {}
+}
+
 variable "enable_efs_data" {
   description = "Mount an EFS access point at /data."
   type        = bool
