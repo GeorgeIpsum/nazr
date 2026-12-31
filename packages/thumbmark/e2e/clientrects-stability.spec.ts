@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-test("clientrects hash is stable across scroll position and body margin", async ({ page }) => {
+test("clientrects hash is stable across scroll position and body margin", async ({
+    page,
+    browserName,
+}) => {
+    // stabilizationExclusionRules (src/options.ts) drop clientrects on Firefox, so
+    // there is no component to compare there.
+    test.skip(browserName === "firefox", "the stabilization rules exclude clientrects on Firefox");
     await page.goto("http://localhost:3333/index.html");
     await page.addStyleTag({ content: "body{margin:8px;position:relative;height:5000px}" });
 

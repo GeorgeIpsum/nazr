@@ -3,16 +3,24 @@
 # which copied the UMD bundle into ./testpage). Specs load /index.html (which
 # exposes the global ThumbmarkJS), /dist/thumbmark.umd.js and /dist/thumbmark.esm.js. Idempotent.
 #
-# NOTE: a stale dist/ is NOT rebuilt (the build only runs when
-# dist/thumbmark.umd.js is missing). After changing source, run `pnpm build`
-# manually before re-running this script or `pnpm test:e2e`.
+# dist/ is rebuilt when dist/thumbmark.umd.js is missing or older than any file
+# the build reads (src/, the Rollup config, the obfuscation script, package.json
+# and the tsconfig), so the e2e never runs against a bundle from older source.
 set -euo pipefail
 
 PKG="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PKG"
 
-if [ ! -f dist/thumbmark.umd.js ]; then
+BUILD_INPUTS=(src rollup.config.mjs scripts/obfuscate.mjs package.json tsconfig.json)
+if [ ! -f dist/thumbmark.umd.js ] || [ ! -f dist/thumbmark.esm.js ]; then
+  echo "make-testpage: dist/ is missing, building" >&2
   pnpm build
+else
+  newer="$(find "${BUILD_INPUTS[@]}" -type f -newer dist/thumbmark.umd.js -print -quit)"
+  if [ -n "$newer" ]; then
+    echo "make-testpage: dist/ is older than $newer, rebuilding" >&2
+    pnpm build
+  fi
 fi
 
 rm -rf testpage
