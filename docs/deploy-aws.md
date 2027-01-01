@@ -139,7 +139,7 @@ Use EFS when you deploy often or run many tasks; the default is fine for a small
 
 ## Metrics and logs
 
-Logs go to CloudWatch Logs `/ecs/<name>` (JSON), kept for `log_retention_days` (30 by default). Metrics listen on `127.0.0.1:9090` inside the task and are not exposed; set `extra_env = { NAZR_METRICS_ADDR = ":9090" }` and add your own security group rule if you scrape them from the VPC. The metrics and example alert rules are in [operations.md](operations.md#metrics); backup, upgrade and rollback are in [operations.md](operations.md#aws-terraform-module).
+Logs go to CloudWatch Logs `/ecs/<name>` (JSON), kept for `log_retention_days` (30 by default). They include one line per request, the [request log](operations.md#logs) (`NAZR_ACCESS_LOG`, on by default), and CloudWatch bills ingestion by volume; set `extra_env = { NAZR_ACCESS_LOG = "errors" }` or `"off"` to reduce it. The module sets no log driver `mode`, so Amazon ECS uses its default, `non-blocking` unless the account setting `defaultLogDriverMode` says otherwise: a request never waits for the log, and lines can be dropped when the 10 MB buffer is full. Metrics listen on `127.0.0.1:9090` inside the task and are not exposed; set `extra_env = { NAZR_METRICS_ADDR = ":9090" }` and add your own security group rule if you scrape them from the VPC. The metrics and example alert rules are in [operations.md](operations.md#metrics); backup, upgrade and rollback are in [operations.md](operations.md#aws-terraform-module).
 
 ## Cost notes
 

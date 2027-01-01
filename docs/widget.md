@@ -19,7 +19,7 @@ Put the loader tag inside the form you want to protect:
 
 | Attribute | Meaning |
 |---|---|
-| `data-api-key` | Required. The same public key you use for `/thumbmark`. It appears in the frame URL, so it lands in nazr's access logs and browser history, the same exposure as the `x-api-key` header |
+| `data-api-key` | Required. The same public key you use for `/thumbmark`. It appears in the frame URL. nazr's own request log never records a query string; the value still reaches the browser's history and the logs of any proxy, load balancer or CDN in front of nazr |
 | `data-response-field-name` | Name of the hidden input the loader fills with the token. Default `nazr-token` |
 | `data-callback` | Name of a global function called with the token string when a token arrives |
 | `data-error-callback` | Name of a global function called with a reason string when no token can be issued |
@@ -307,7 +307,7 @@ A bound value ties a token to one request or session of yours. nazr signs it int
 Pass it as `bind` to `getDeviceProof`, or as the `b` parameter when you build the frame URL yourself (`/widget/v1/frame?k=<key>&b=<value>`). The script-tag loader has no attribute for it.
 
 - **Format:** 1 to 128 characters from `A-Z a-z 0-9 . _ ~ -`, `^[A-Za-z0-9._~-]{1,128}$`.
-- **What to put there:** a hash of a nonce that your backend issued for this request or session. Never a secret, and not the nonce itself. The value is in the frame URL, so it can reach access logs and the browser's history, the same exposure as the API key.
+- **What to put there:** a hash of a nonce that your backend issued for this request or session. Never a secret, and not the nonce itself. The value is in the frame URL. nazr's own request log never records a query string; the value still reaches the browser's history and the logs of any proxy, load balancer or CDN in front of nazr, the same exposure as the API key.
 - **It cannot change later.** The value is part of the signed challenge. The report and interact bodies have no field for it, and the interactive step keeps it.
 - **An invalid value is refused, not dropped.** The frame route answers `400` and serves no frame when `b` is empty, repeated or malformed, or when the URL's query string does not parse. The route sends no CORS headers, so a page script cannot read that status. `getDeviceProof` checks the value first: it logs a console error, loads no frame and uses the fallback.
 - **It is unrelated to `data-nonce`**, which stays ignored, and to the challenge id that the loader exposes as `nonce`.

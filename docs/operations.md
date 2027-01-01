@@ -1,6 +1,6 @@
 # Operations
 
-This document covers running a nazr deployment after the first start: backup, restore, upgrade, rollback, and the metrics to watch. The Compose commands assume the stack of [deploy-compose.md](deploy-compose.md), the AWS part the Terraform module of [deploy-aws.md](deploy-aws.md).
+This document covers running a nazr deployment after the first start: backup, restore, upgrade, rollback, the metrics to watch, and the logs. The Compose commands assume the stack of [deploy-compose.md](deploy-compose.md), the AWS part the Terraform module of [deploy-aws.md](deploy-aws.md).
 
 ## What holds state
 
@@ -9,6 +9,7 @@ This document covers running a nazr deployment after the first start: backup, re
 | PostgreSQL | API keys (as hashes), siteverify secrets (as hashes), the widget signing keys with their private halves and HMAC secrets in plaintext, visitors, events, widget reports, frame visitors, the UA and JA4 observations | Every key, visitor id and signing key is gone. This is the only thing that must be backed up |
 | Data directory (`NAZR_DATA_DIR`) | Downloaded IP lists and MaxMind databases; the ACME account and certificate under `acme/` when nazr's built-in ACME is used | Lists are downloaded again on start. A certificate is issued again, which counts against Let's Encrypt's rate limits |
 | Redis (optional) | Rate-limit counters and the key cache | Nothing. nazr fails open and the counters start again |
+| The process's standard error | Every log line, the [request log](#logs) included. nazr keeps none of it: no file, no rotation, no table | Whatever the log pipeline (the Docker logging driver, CloudWatch Logs) had not kept. Nothing nazr needs |
 | Configuration | `NAZR_*` variables. `NAZR_IP_HASH_SALT` decides every `ip_identifier` and every stored IP hash | With another salt, earlier identifiers and hashes no longer match new ones |
 
 **A database dump is as sensitive as the database.** It holds the signing keys' private halves and HMAC secrets unencrypted, so whoever can read a dump can mint widget tokens, challenges and continuity tickets. With `NAZR_STORE_IP=raw` (the default) it also holds client addresses. Encrypt dumps, restrict who can read them, and delete them on a schedule. See [the trust boundary](widget.md#trust-boundary-and-deployment).
@@ -238,3 +239,111 @@ Check a changed rules file before loading it:
 ```bash
 promtool check rules deploy/compose/alerts.example.yml
 ```
+
+## Logs
+
+nazr writes every log line to standard error, as JSON by default (`NAZR_LOG_FORMAT=text` for readable output), at the level `NAZR_LOG_LEVEL`. It writes no file and keeps nothing: how long a line lives is decided by whatever collects the container's output.
+
+There are three kinds of line: start-up notices and background work (retention, list refreshes, signing keys), failures, and the request log.
+
+### The request log
+
+One line with the message `access` for each request on the public listener, written when the handler returns. It is on by default (`NAZR_ACCESS_LOG=all`). The plain-HTTP redirect listener and the metrics listener are not logged, so a scrape of `/metrics` never appears.
+
+```json
+{"time":"2026-12-31T18:55:17.901234-05:00","level":"INFO","msg":"access","request_id":"01MB78F1MMNGVYNDSNMX75YAMX","route":"thumbmark","method":"POST","path":"/thumbmark","status":200,"bytes_in":1885,"bytes_out":2358,"duration_ms":11.903,"proto":"HTTP/2.0","host":"nazr.example.com","origin":"https://app.example.com","key_id":"98587885-6382-4168-b11b-aff46bd1fd8e","client_ip_hash":"15ebfe48a5ce9a3c","ua_family":"chrome"}
+```
+
+| Field | Present | Value |
+|---|---|---|
+| `request_id` | always | The ULID sent as `X-Request-Id`. For a successful `/thumbmark` it is also `requestId` in the response and `events.id` |
+| `route` | always | The route name, the same value as the `route` label of `nazr_requests_total`; `unrouted` when the router answered by itself |
+| `method` | always | The request method, at most 16 bytes |
+| `path` | always | The request path, at most 256 bytes. Never the query string |
+| `status` | always | The first status written. `200` when the handler wrote nothing. `0` when the request was aborted before anything was written |
+| `error` | on a JSON error response | The `error` code of the body: `unauthorized`, `key_revoked`, `origin_not_allowed`, `rate_limited`, `payload_too_large`, `store_unavailable`, `signing_unavailable`, `bad_request`, `not_found` or `internal`. It tells the four kinds of `403` apart |
+| `bytes_in` | always | Request body bytes the handlers read. Not the declared `Content-Length`: a request refused before its body is read has `0` |
+| `bytes_out` | always | Response body bytes written. For a `HEAD` request this counts bytes that were not sent |
+| `duration_ms` | always | Milliseconds from the request's arrival at the handler to the handler's return, with microsecond resolution. It does not include the final flush of the response |
+| `proto` | always | `HTTP/1.1` or `HTTP/2.0` |
+| `host` | when the request has one | The `Host` header, at most 255 bytes |
+| `origin` | when the request has one | The `Origin` header, at most 256 bytes |
+| `key_id` | when a key was resolved | The id of the API key (`api_keys.id`), never the key. It is present on a request that was refused after the lookup: a revoked key, an origin that is not allowed, a rate limit |
+| `edge` | in `proxied` mode | `true`, `false` or `unchecked`: the result of the [edge check](deploy-proxied.md) |
+| `client_ip_hash` | with `NAZR_ACCESS_LOG_IP=hash` | 16 hexadecimal characters: the value in `events.ip_hash` and `widget_reports.ip_hash`, and the response's `ip_identifier` |
+| `client_ip` | with `truncated` or `raw` | The address with the host part zeroed, or the whole address |
+| `ua_family` | with `NAZR_ACCESS_LOG_UA=family` | `chrome`, `edge`, `opera`, `samsung`, `firefox`, `safari`, `curl`, `wget`, `python`, `go`, `node`, `okhttp` or `other` |
+| `user_agent` | with `raw`, when the request has one | The `User-Agent` header, at most 512 bytes |
+| `aborted` | only when true | The request was cancelled before the handler returned, which usually means that the client went away. A hint and not a count: see below |
+| `panic` | only when true | A handler panicked. The panic itself is logged in a line of its own, at `ERROR` |
+| `sample_rate` | only on a sampled line | `NAZR_ACCESS_LOG_SAMPLE_RATE`, so that counts can be scaled |
+
+A value longer than its limit is cut, at a character boundary, and nothing is appended.
+
+**`aborted` is a hint, not a count.** It is as good as the detection of Go's HTTP servers:
+
+- Over HTTP/1.1, a client that closes the connection in the middle of an upload is marked. So is a client that closes only its sending side after the request and still reads the response, when the handler is still at work at that moment.
+- Over HTTP/2, a client that leaves in the middle of an upload usually is not marked: the handler sees the failed read and answers, with a `400` `bad_request` on `/thumbmark`, just before the cancellation arrives.
+- Over HTTP/2, a `HEAD` request whose response body would be larger than 4 KiB is marked although the client received its whole response, because the stream ends when the header is sent. In practice that is `HEAD /admin/keys` with a long key list.
+
+**What is never logged:** the `x-api-key` header, the `Authorization` header, the edge secret and every edge header value, the query string, the `Referer` header, request and response bodies (components, tokens, challenges, tickets, the verify secret), the thumbmark, the visitor id and the device hash. A key is named by `key_id` only; a key that is malformed or unknown leaves no trace of its value. There is no setting that changes this. Two things a reader should know: `path` is chosen by the client, so a client that puts a secret into a path gets it logged, and admin paths contain a key id (`/admin/keys/{id}`), which is not a secret.
+
+**A client cannot forge or split a line.** `path`, `host`, `origin`, `method` and `user_agent` are chosen by the client. Both log formats escape a newline, a quote and a control character, and every such field has a length limit.
+
+#### The client address and the user agent
+
+`NAZR_ACCESS_LOG_IP` selects the form of the address, which is the one the handlers classify, rate-limit and store (in `proxied` mode, the address under the edge check):
+
+- `hash` (the default) writes `client_ip_hash`. It lets you find the events and widget reports of the address a line names without the address being in the log. **Set `NAZR_IP_HASH_SALT`.** The salt is empty by default, and an unsalted hash of an IPv4 address can be reversed by hashing all 2^32 addresses. The same holds for `ip_identifier`, which is returned to the page.
+- `truncated` writes `client_ip` with the host part zeroed: the first 24 bits of an IPv4 address, the first 48 bits of an IPv6 address. It groups the clients of one network and cannot be matched to a database row.
+- `raw` writes the whole address. The setting is independent of `NAZR_STORE_IP`: with `NAZR_STORE_IP=hash` the database holds no raw address, and `raw` here would put into the log what you kept out of the database. nazr logs a warning at start for that combination and does not refuse it.
+- `none` writes nothing about the address.
+
+`NAZR_ACCESS_LOG_UA` selects `family` (the default), `raw` or `none`. `events.user_agent` and `widget_reports.user_agent` hold the whole string for requests that write a row, whatever this setting is.
+
+Whether an address hash, a truncated address or a user-agent family is personal data under the law that applies to you is your assessment. This document makes no legal statement.
+
+#### Levels, filtering and sampling
+
+- A line is written at `INFO`, or at `WARN` when the status is 500 or above or a handler panicked. With `NAZR_LOG_LEVEL=warn` only those lines appear. The cause of a failure is logged by the handler at `ERROR`, with the same `request_id`.
+- `NAZR_ACCESS_LOG=errors` keeps only a status of 400 and above and aborted or panicked requests. `off` writes nothing and installs no middleware.
+- `NAZR_ACCESS_LOG_SKIP` lists route names that get no line, whatever their status. The default is `healthz,readyz`, so load-balancer probes are not logged; `none` logs every route. A skipped `/readyz` that answers `503` is still counted in `nazr_requests_total`, and the failed database ping is logged in a line of its own.
+- `NAZR_ACCESS_LOG_SAMPLE_RATE` is the share of lines with a status below 400 that are written. A status of 400 and above is never sampled, so a flood of refused requests writes one line each: a `429` is logged, and `errors` does not reduce it either, since refusals are what it keeps. The controls for that case are `NAZR_LOG_LEVEL=warn` and `NAZR_ACCESS_LOG=off`.
+- The settings are read at start. Changing one needs a restart.
+
+#### Volume, and what a slow log does
+
+A line is about 0.4 KiB in the JSON format: about 420 bytes for a successful `/thumbmark` with the default settings. That is about 0.42 GB per million logged requests before whatever the container runtime adds around each line. A key at the default rate limit of 600 requests per minute, sustained, writes 864,000 lines and about 365 MB a day.
+
+The line is written synchronously, in the request's own goroutine, before the response is flushed. If standard error stops accepting writes, every request waits at its end. What happens then depends on the log driver:
+
+- **Docker** delivers in blocking mode by default, so nazr waits for the daemon. Docker's `json-file` driver also does not rotate by default. `deploy/compose/docker-compose.yml` therefore gives the `api` service `max-size: 20m` and `max-file: 5`, at most 100 MB; change them there. A stack started from an older copy of the file has no limit.
+- **Amazon ECS** uses the `non-blocking` mode by default (since 2025-06-25, unless the account setting `defaultLogDriverMode` says otherwise), with a 10 MB buffer. A request does not wait, and lines that do not fit the buffer are lost. CloudWatch Logs bills ingestion by volume.
+
+A write that fails loses the line and changes nothing for the request. The lines of requests in flight are lost when the process is killed.
+
+#### Retention and deletion
+
+`NAZR_EVENT_RETENTION` and `NAZR_LOG_RETENTION` do not apply to the request log. They prune database tables, and `NAZR_LOG_RETENTION` is about the debug logs a client posts to `/log`. The request log's retention is your log pipeline's: the Docker driver's limits, CloudWatch's `log_retention_days`, or whatever collects the output.
+
+The line holds no thumbmark, no visitor id and no device hash. It is still linked to a visitor in two ways: the `request_id` of a `/thumbmark` line is the id of its event row, and with `hash` or `raw` the address matches the rows of that address. **Deleting rows from the database, by retention or otherwise, does not reach lines already written.** Afterwards the `request_id` of those lines matches no row; with `hash` or `raw` the lines still name the address until the pipeline drops them. `none` or `truncated` avoids the address part.
+
+#### How it relates to the metrics
+
+- With `NAZR_ACCESS_LOG=all`, a sample rate of 1 and a route that is not skipped, there is exactly one line per increment of `nazr_requests_total`, with the same `route` and `status`. The one exception is a panic after the status was written: the metric counts `500` and the line has the status that was sent, with `panic` true.
+- **`unrouted` lines have no counterpart in `nazr_requests_total`.** The answers the router writes itself (`307` for a path that is not clean, `400` for a request target `*`, `405` for `CONNECT`; see [protocol.md](protocol.md#routes)) are logged and not counted, so a client probing with such requests is visible in the log only.
+- `duration_ms` starts slightly earlier than `nazr_request_duration_seconds`, before the router's match.
+- Use the metrics for rates and alerts: they are complete under sampling and filtering. Use the log to answer "which request". `request_id` is the `X-Request-Id` a client received, the `requestId` of a `/thumbmark` response, `events.id`, and the `request_id` of every failure line, so one value finds all of them. nazr generates the id; an `X-Request-Id` request header is not read.
+
+#### What gets no line
+
+A request that never reaches the handler: a TLS handshake that fails, a request line or header block that does not parse, a header block over 64 KiB, a connection that sends nothing within 10 seconds, an HTTP/2 connection error, and `OPTIONS *`, which Go's `net/http` answers itself. A request cut off by shutdown after the 15-second drain gets no line either.
+
+### Lines that are not in the configured format
+
+A few lines are written as plain text whatever `NAZR_LOG_FORMAT` and `NAZR_LOG_LEVEL` say, so a pipeline that parses standard error as JSON must tolerate them:
+
+- The errors Go's `net/http` and `x/net/http2` write themselves, for example a failed TLS handshake (`http: TLS handshake error from ...`).
+- Four of nazr's own: `auth: key cache invalidate failed`, `auth: redis key cache get failed`, `auth: redis key cache set failed` and `widgettoken: signing key refresh failed`.
+
+The three lines of the key check (`auth: key lookup failed`, `auth: rate limiter failed, allowing request`, `auth: touch key failed`) follow the configured format and level and carry the `request_id`.

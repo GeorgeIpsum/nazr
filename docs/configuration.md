@@ -6,7 +6,7 @@ nazr is configured entirely through `NAZR_*` environment variables. Inspect the 
 nazr serve --print-config
 ```
 
-Unset secrets print empty. The listing below is that output from an empty environment (`env -i PATH=$PATH HOME=$HOME nazr serve --print-config`), annotated. Durations use Go syntax (`720h`, `30m`); lists are comma separated; booleans are `true` or `false`. Invalid values (bad `NAZR_TLS_MODE`, `NAZR_STORE_IP`, a sample rate outside 0-1, a non-positive body limit, ACME domains combined with inline PEM, `NAZR_POW_BITS` outside 0-32, a `NAZR_WIDGET_TOKEN_TTL` not greater than 0 or above 1h, `NAZR_WIDGET_PASS_MAX_DANGER` outside 0-5, a negative `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS`, `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` above 32 while `NAZR_WIDGET_INTERACTIVE` is on, an unknown `NAZR_PROXY_PRESET`, a `NAZR_PROXY_SECRET` without `NAZR_PROXY_SECRET_HEADER` or the reverse, more than two secrets, a secret shorter than 16 characters, or a `NAZR_PROXY_SECRET_HEADER` that is not a valid HTTP header name or that nazr reads for another purpose) stop startup with an error.
+Unset secrets print empty. The listing below is that output from an empty environment (`env -i PATH=$PATH HOME=$HOME nazr serve --print-config`), annotated. Durations use Go syntax (`720h`, `30m`); lists are comma separated; booleans are `true` or `false`. Invalid values (bad `NAZR_TLS_MODE`, `NAZR_STORE_IP`, a sample rate outside 0-1, an unknown `NAZR_ACCESS_LOG`, `NAZR_ACCESS_LOG_IP` or `NAZR_ACCESS_LOG_UA` value, a name in `NAZR_ACCESS_LOG_SKIP` that is not a route name, a non-positive body limit, ACME domains combined with inline PEM, `NAZR_POW_BITS` outside 0-32, a `NAZR_WIDGET_TOKEN_TTL` not greater than 0 or above 1h, `NAZR_WIDGET_PASS_MAX_DANGER` outside 0-5, a negative `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS`, `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` above 32 while `NAZR_WIDGET_INTERACTIVE` is on, an unknown `NAZR_PROXY_PRESET`, a `NAZR_PROXY_SECRET` without `NAZR_PROXY_SECRET_HEADER` or the reverse, more than two secrets, a secret shorter than 16 characters, or a `NAZR_PROXY_SECRET_HEADER` that is not a valid HTTP header name or that nazr reads for another purpose) stop startup with an error.
 
 Secrets (redacted in `--print-config` and in the debug log): `NAZR_DATABASE_URL`, `NAZR_REDIS_URL`, `NAZR_TLS_KEY_PEM`, `NAZR_MAXMIND_LICENSE_KEY`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT`, `NAZR_JA4DB_TOKEN`, `NAZR_PROXY_SECRET`.
 
@@ -54,6 +54,11 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.m
 | `NAZR_AUTO_MIGRATE` | bool | `true` | Apply database migrations on `serve` start. `nazr migrate` does it explicitly |
 | `NAZR_LOG_LEVEL` | string | `info` | `debug`, `info`, `warn`, `error` |
 | `NAZR_LOG_FORMAT` | `json`, `text` | `json` | Log encoding |
+| `NAZR_ACCESS_LOG` | `all`, `errors`, `off` | `all` | The [request log](operations.md#logs): one line with the message `access` per request on the public listener, written to standard error with every other log line. `all` logs every request. `errors` logs only a status of 400 and above and aborted or panicked requests. `off` writes no line and installs no middleware. The line is written at `INFO`, or at `WARN` for a status of 500 and above, so `NAZR_LOG_LEVEL=warn` keeps only the 5xx lines |
+| `NAZR_ACCESS_LOG_SKIP` | list of route names, or `none` | `healthz,readyz` | Routes that get no request log line, whatever their status. The names are the `route` label of `nazr_requests_total` (`thumbmark`, `preflight`, `widget_report`, `widget_interact`, `beacon`, `log`, `healthz`, `readyz`, `admin`, `widget_jwks`, `widget_siteverify`, `widget`, `demo`, `root`, `not_found`) and `unrouted`, the answers the router writes itself. `none` gives an empty list; an empty value means unset and gives the default |
+| `NAZR_ACCESS_LOG_IP` | `none`, `hash`, `truncated`, `raw` | `hash` | The client address in the request log. `hash` writes `client_ip_hash`, the value stored in `events.ip_hash` and returned as `ip_identifier`; set `NAZR_IP_HASH_SALT` with it, because an unsalted hash of an IPv4 address can be reversed by hashing every address. `truncated` writes `client_ip` with the host part zeroed (the first 24 bits of IPv4, the first 48 of IPv6). `raw` writes the whole address. `none` writes nothing about the address. Independent of `NAZR_STORE_IP`: with `NAZR_STORE_IP=hash` and `raw` here, start-up logs a warning |
+| `NAZR_ACCESS_LOG_UA` | `none`, `family`, `raw` | `family` | The user agent in the request log. `family` writes `ua_family` (`chrome`, `edge`, `opera`, `samsung`, `firefox`, `safari`, `curl`, `wget`, `python`, `go`, `node`, `okhttp` or `other`). `raw` writes `user_agent`, the header cut at 512 bytes |
+| `NAZR_ACCESS_LOG_SAMPLE_RATE` | float 0-1 | `1` | The share of request log lines with a status below 400 that are written. A status of 400 and above, an aborted request and a panicked one are always written. A sampled line carries `sample_rate` |
 
 ## Proxied-mode presets
 
@@ -112,7 +117,7 @@ An explicit `NAZR_PROXY_STRIP_HEADERS` replaces this list and does not extend it
 | `NAZR_IP_HASH_SALT` | string, secret | empty | Salt for `ip_identifier` (and stored hashes). Set it to a random value; changing it changes every identifier |
 | `NAZR_STORE_COMPONENTS` | bool | `false` | Persist the full merged components with each event and each widget report |
 | `NAZR_EVENT_RETENTION` | duration | `2160h` (90 days) | Events and widget reports older than this are pruned hourly; `0` keeps them forever |
-| `NAZR_LOG_RETENTION` | duration | `0s` | Enables storing `/log` bodies and sets their retention; `0` discards them |
+| `NAZR_LOG_RETENTION` | duration | `0s` | Enables storing `/log` bodies and sets their retention; `0` discards them. It is about the debug logs a client posts to `/log`, and has nothing to do with the request log (`NAZR_ACCESS_LOG`), which nazr does not store |
 
 ## Widget
 
@@ -131,6 +136,11 @@ Trust boundary: the signing keys' private halves and their HMAC secrets are stor
 ## Reference output
 
 ```text
+NAZR_ACCESS_LOG=all
+NAZR_ACCESS_LOG_IP=hash
+NAZR_ACCESS_LOG_SAMPLE_RATE=1
+NAZR_ACCESS_LOG_SKIP=healthz,readyz
+NAZR_ACCESS_LOG_UA=family
 NAZR_ACME_DIR=
 NAZR_ACME_DOMAINS=
 NAZR_ACME_EMAIL=

@@ -168,7 +168,7 @@ The response carries the key once. The request and response are described in [pr
 
 - The image has no shell, so do not set a container health command (`health` on the service). The load balancer's TCP health check on port 8443 decides whether a task receives traffic.
 - `GET /healthz` answers 200 when the process is alive and `GET /readyz` reports the store, if you want an HTTPS check instead.
-- Logs go to the CloudWatch log group SST creates for the service.
+- Logs go to the CloudWatch log group SST creates for the service. They include one line per request, the [request log](operations.md#logs) (`NAZR_ACCESS_LOG`, on by default). Under the Amazon ECS default delivery mode (`non-blocking`) a request never waits for the log, and lines can be dropped when the buffer is full.
 
 ## Behind a CDN instead (proxied mode)
 

@@ -8,7 +8,7 @@ All error responses share one shape:
 {"error": "origin_not_allowed", "message": "origin not allowed for this API key"}
 ```
 
-Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the same value is returned as `requestId` and stored as the event ID.
+Every response the handler writes carries an `X-Request-Id` header (a ULID). On `/thumbmark` the same value is returned as `requestId` and stored as the event ID, and it is the `request_id` of the request's line in the [request log](operations.md#logs). Two kinds of response have no id, because Go's `net/http` writes them before the handler is called: the `200` for `OPTIONS *`, and the errors for a request that does not parse or whose headers are too large.
 
 ## Routes
 
@@ -39,6 +39,14 @@ Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the sa
 | `GET /metrics` | none | 200 | Prometheus; served on `NAZR_METRICS_ADDR` (default `127.0.0.1:9090`), not the public listener |
 
 A path or method that is not in this table, including the wrong method on a known path (for example `GET /thumbmark`), returns a JSON 404: `{"error":"not_found","message":"not found"}`.
+
+Three kinds of request are answered by the router itself and never reach a route. They get no JSON body:
+
+- A path that is not clean (`//thumbmark`, `/a/../thumbmark`, `/healthz/.`), whatever the method, gets `307` to the clean path, with the query string kept. `GET /demo` gets `307` to `/demo/` when the demo is served.
+- A request target `*` with a method other than `OPTIONS` gets `400`.
+- `CONNECT` gets `405`.
+
+These answers carry `X-Request-Id`. They are logged under the route name `unrouted` and are not counted in `nazr_requests_total`.
 
 ## `POST /thumbmark`
 
@@ -531,7 +539,7 @@ The implementation is the source of truth where it differs from the spec, sectio
 - The error code set is larger than the spec lists: `unauthorized`, `key_revoked`, `origin_not_allowed`, `payload_too_large`, `rate_limited`, `store_unavailable`, `internal`, `not_found`, `bad_request`. 503 carries `Retry-After: 2`; 429 carries `Retry-After` in seconds.
 - `/beacon` and `/log` answer 204 for malformed bodies rather than rejecting them; both can answer 429, and `/log` answers 413 over 16 KiB.
 - `/readyz` does not check migration currency (spec 4.5 says "migrations current").
-- Wrong method on a known path returns the JSON 404 rather than 405.
+- Wrong method on a known path returns the JSON 404 rather than 405. The router's own answers are the exception to the JSON shape: `307` for a path that is not clean, `400` for a request target `*`, and `405` for `CONNECT` (see [Routes](#routes)).
 - `collect.source` is `none` (there is no JA4 to report); `header` is never emitted.
 - Preflight uses the global `NAZR_CORS_ORIGINS` for every key; the spec's "request Origin when the key allows it" applies only to real requests.
 - The `tls` component has no `ja3` / `ja3_hash` and its `extensions` list is sorted (the spec lists both JA3 fields and wire-order extensions). Chromium permutes the extension order per connection, so either would change the thumbmark between connections; the JA3 hash is stored in `events.ja3_hash` instead.
@@ -539,5 +547,4 @@ The implementation is the source of truth where it differs from the spec, sectio
 - In `terminate` mode HTTP/1.1 over TLS has no captured header order, so `header.order` is the sorted header names for those requests. Section 5.3 of the spec describes a sniff of the HTTP/1.1 request head; it is implemented for `plain` and `proxied` mode only, where the request arrives unencrypted. HTTP/2 connections keep the real order. See the mode notes under [Connection modes](#connection-modes-and-fingerprint-capture).
 - The rate limiter is a fixed one-minute window, not the token bucket of section 10: one counter per key (or per address on `/beacon` and `/log`) and per clock minute, in memory and in Redis alike. A client can therefore send up to twice the per-minute rate in a short time across a minute boundary.
 - The `mediaqueries` component emits six keys: `colorGamut`, `dynamicRange`, `videoDynamicRange`, `colorScheme`, `displayMode` and `reducedData`. Section 12 of the spec lists a different set: it includes `pointer`, `any-pointer`, `hover`, `any-hover`, `prefers-reduced-motion`, `prefers-contrast`, `forced-colors`, `inverted-colors` and a resolution bucket, which are not emitted, and it has no `video-dynamic-range` or `prefers-reduced-data`. The component keys are wire format, so the emitted set is the contract.
-- There is no per-request access log. Section 3.1 of the spec lists logging among the server's middleware; the server logs start-up, background work and failures, and counts requests in `nazr_requests_total`.
 - JA4H is a FoxIO-licensed method. It is behind a build-time feature flag and is not part of the public build without a usage or licensing agreement with FoxIO. The public build does not compute it, `components.header` has no `ja4h`, and `events.ja4h` is an unused column.
