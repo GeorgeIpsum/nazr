@@ -134,7 +134,7 @@ check_admin() {
 }
 
 check_api() {
-  local pass="$1" key secret created r1 r2 id1 id2 m logs rid
+  local pass="$1" key secret keyid created r1 r2 r3 id1 id2 id3 del m logs rid
   wait_ready || fail "[$pass] /readyz did not return 200 within 90s"
   ok "[$pass] /readyz 200"
 
@@ -164,6 +164,20 @@ check_api() {
     id2=$(echo "$r2" | jq -r '.visitorId')
     [ -n "$id1" ] && [ "$id1" != null ] && [ "$id1" = "$id2" ] || fail "[$pass] visitorId changed: $id1 vs $id2"
     ok "[$pass] second visit isNew=false, same visitorId"
+    # Deletion on request. The id goes in on standard input, as the docs tell operators to do it.
+    keyid=$(echo "$created" | sed -n 3p | awk '{print $1}')
+    del=$(echo "$id1" | "${COMPOSE[@]}" exec -T api /nazr visitors delete --key "$keyid" --visitor - --json 2>/dev/null) ||
+      fail "[$pass] nazr visitors delete failed: $del"
+    echo "$del" | jq -e '.complete and .matched and .deleted.visitors == 1 and .deleted.visitor_thumbmarks == 1 and .deleted.events == 2 and (.deletion_id | length == 26)' >/dev/null ||
+      fail "[$pass] nazr visitors delete result: $del"
+    ok "[$pass] nazr visitors delete removed the visitor, its thumbmark row and its two events"
+    # The browser still sends the id it stored. It names nothing now.
+    r3=$(jq -c --arg v "$id1" '.visitorId = $v' "$BODY" | curl -sk --http2 -X POST https://localhost/thumbmark \
+      -H "x-api-key: $key" -H 'content-type: application/json' --data-binary @-)
+    id3=$(echo "$r3" | jq -r '.visitorId')
+    echo "$r3" | jq -e '.info.visitor.isNew == true' >/dev/null && [ -n "$id3" ] && [ "$id3" != null ] && [ "$id3" != "$id1" ] ||
+      fail "[$pass] the deleted visitor came back: $id1 then $r3"
+    ok "[$pass] after the deletion the old visitorId gets a new one, isNew=true"
     m=$(curl -sf http://127.0.0.1:9090/metrics) || fail "[$pass] /metrics did not answer"
     grep -q nazr_requests_total <<<"$m" || fail "[$pass] /metrics lacks nazr_requests_total"
     ok "[$pass] /metrics has nazr_requests_total"

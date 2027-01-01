@@ -101,3 +101,16 @@ groups:
           severity: warn
         annotations:
           summary: "nazr /thumbmark p99 latency is above 1 second"
+
+      # The retention job has not finished a run for three hours. It runs
+      # hourly in every replica and one replica prunes at a time, so only the
+      # replica that held the lock moves its timestamp: the rule takes the
+      # newest across replicas. Old events, visitors and widget reports are
+      # not being deleted while this fires.
+      - alert: NazrRetentionStale
+        expr: time() - max(nazr_retention_last_success_timestamp_seconds{job="nazr"}) > 3 * 3600
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr retention has not completed a run for three hours"
