@@ -256,12 +256,12 @@ func TestPruneWidgetVisitors(t *testing.T) {
 	recent := f.input(f.keyID, "d4", f.now)
 	f.resolve(recent, recent.NewID, "new")
 
-	if n, err := f.s.Prune(ctx, time.Time{}, time.Time{}, time.Time{}, 2); err != nil || n != 0 {
-		t.Fatalf("zero cutoff: %d %v", n, err)
+	if n, err := f.s.Prune(ctx, time.Time{}, time.Time{}, time.Time{}, 2); err != nil || n.Total() != 0 {
+		t.Fatalf("zero cutoff: %+v %v", n, err)
 	}
 	// Three expired rows with a batch of two take two rounds.
-	if n, err := f.s.Prune(ctx, time.Time{}, time.Time{}, f.now.Add(-24*time.Hour), 2); err != nil || n != 3 {
-		t.Fatalf("prune: %d %v", n, err)
+	if n, err := f.s.Prune(ctx, time.Time{}, time.Time{}, f.now.Add(-24*time.Hour), 2); err != nil || n != (PruneResult{WidgetVisitors: 3}) {
+		t.Fatalf("prune: %+v %v", n, err)
 	}
 	if n := f.count(`SELECT (SELECT count(*) FROM widget_visitors WHERE id = ANY($1))
 		+ (SELECT count(*) FROM widget_visitor_hashes WHERE visitor_id = ANY($1))`, old); n != 0 {
@@ -270,5 +270,63 @@ func TestPruneWidgetVisitors(t *testing.T) {
 	if n := f.count(`SELECT count(*) FROM widget_visitors v JOIN widget_visitor_hashes h ON h.visitor_id = v.id
 		WHERE v.id = $1`, recent.NewID); n != 1 {
 		t.Fatalf("recent visitor rows = %d, want 1", n)
+	}
+}
+
+// A frame visitor that keeps returning through its ticket holds only the
+// device hashes of the last match window, and resolution is unchanged by it.
+func TestResolveWidgetVisitorDropsStaleHashes(t *testing.T) {
+	f := newWidgetVisitorFixture(t)
+	hashes := func(id string) int64 {
+		return f.count(`SELECT count(*) FROM widget_visitor_hashes WHERE visitor_id = $1`, id)
+	}
+	first := f.input(f.keyID, "d1", f.now)
+	f.resolve(first, first.NewID, "new")
+	id := first.NewID
+
+	// Within the window (one hour in this fixture) a second hash is kept
+	// beside the first.
+	in := f.input(f.keyID, "d2", f.now.Add(30*time.Minute))
+	in.TicketVisitorID = id
+	f.resolve(in, id, "ticket")
+	if n := hashes(id); n != 2 {
+		t.Fatalf("%d hashes within the window, want 2", n)
+	}
+
+	// Two hours on: d1 (last seen at 0:00) and d2 (0:30) are older than the
+	// window of the report at 2:00 and go; d3 is kept.
+	in = f.input(f.keyID, "d3", f.now.Add(2*time.Hour))
+	in.TicketVisitorID = id
+	f.resolve(in, id, "ticket")
+	if n := hashes(id); n != 1 {
+		t.Fatalf("%d hashes after the window passed, want only the current one", n)
+	}
+	if n := f.count(`SELECT count(*) FROM widget_visitor_hashes WHERE visitor_id = $1 AND device_hash = 'd3'`, id); n != 1 {
+		t.Fatal("the current hash is not the one kept")
+	}
+
+	// A report with the same hash again keeps the one row and refreshes it.
+	in = f.input(f.keyID, "d3", f.now.Add(2*time.Hour+time.Minute))
+	f.resolve(in, id, "fp")
+	if n := hashes(id); n != 1 {
+		t.Fatalf("%d hashes after a repeat, want 1", n)
+	}
+
+	// Another visitor's stale hash is not touched by this visitor's report:
+	// only the hashes of the locked visitor go.
+	other := f.input(f.keyID, "e1", f.now)
+	f.resolve(other, other.NewID, "new")
+	in = f.input(f.keyID, "d3", f.now.Add(3*time.Hour))
+	in.TicketVisitorID = id
+	f.resolve(in, id, "ticket")
+	if n := hashes(other.NewID); n != 1 {
+		t.Fatalf("another visitor's hash was deleted: %d left", n)
+	}
+	// A zero Since (no window) deletes nothing.
+	in = f.input(f.keyID, "d4", f.now.Add(4*time.Hour))
+	in.TicketVisitorID, in.Since = id, time.Time{}
+	f.resolve(in, id, "ticket")
+	if n := hashes(id); n != 2 {
+		t.Fatalf("%d hashes with no window, want d3 and d4", n)
 	}
 }

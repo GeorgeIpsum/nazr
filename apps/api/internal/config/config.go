@@ -87,7 +87,10 @@ type Config struct {
 	IPHashSalt         string        `env:"NAZR_IP_HASH_SALT" secret:"true"`
 	StoreComponents    bool          `env:"NAZR_STORE_COMPONENTS" envDefault:"false"`
 	EventRetention     time.Duration `env:"NAZR_EVENT_RETENTION" envDefault:"2160h"`
-	LogRetention       time.Duration `env:"NAZR_LOG_RETENTION"`
+	// VisitorRetention is how long an unseen page visitor and an unseen
+	// thumbmark row are kept. Zero or less keeps them for ever.
+	VisitorRetention time.Duration `env:"NAZR_VISITOR_RETENTION" envDefault:"0"`
+	LogRetention     time.Duration `env:"NAZR_LOG_RETENTION"`
 
 	// Widget challenge and tokens.
 	PowBits             int           `env:"NAZR_POW_BITS" envDefault:"18"` // leading zero bits; 0 disables proof-of-work
@@ -241,6 +244,10 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("NAZR_PROXY_SECRET_HEADER: not a valid HTTP header name"))
 	} else if secretHeader != "" && c.secretHeaderTaken(secretHeader) {
 		errs = append(errs, fmt.Errorf("NAZR_PROXY_SECRET_HEADER: %q is reserved, is another input header, or cannot be added by the preset's edge", secretHeader))
+	}
+	if c.VisitorRetention > 0 && c.VisitorRetention < c.VisitorMatchWindow {
+		// A shorter value would delete visitors that the match window still promises to find.
+		errs = append(errs, fmt.Errorf("NAZR_VISITOR_RETENTION: %s is shorter than NAZR_VISITOR_MATCH_WINDOW (%s)", c.VisitorRetention, c.VisitorMatchWindow))
 	}
 	switch c.StoreIP {
 	case "raw", "hash":

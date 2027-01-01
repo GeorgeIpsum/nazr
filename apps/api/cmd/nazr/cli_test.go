@@ -41,7 +41,7 @@ func TestUsageErrors(t *testing.T) {
 		t.Errorf("unknown command: exit %d stderr %q", code, errb.String())
 	}
 	// Every command the usage text names is one run accepts.
-	for _, cmd := range []string{"serve", "migrate", "keys create|list|revoke|secret-rotate", "signing rotate|list", "lists refresh", "version"} {
+	for _, cmd := range []string{"serve", "migrate", "keys create|list|revoke|secret-rotate", "keys purge", "visitors delete", "retention run", "signing rotate|list", "lists refresh", "version"} {
 		if !strings.Contains(usage, "\n  "+cmd) {
 			t.Errorf("usage does not list %q", cmd)
 		}

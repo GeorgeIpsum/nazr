@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,6 +21,11 @@ type Store struct {
 	pool    *pgxpool.Pool
 	redis   *redis.Client
 	touched sync.Map // key ID -> time.Time of last TouchKey UPDATE
+
+	// deadlocks counts the transactions run again after deadlock_detected,
+	// and restarts the restarts of a deletion's final transaction. Tests
+	// read them.
+	deadlocks, restarts atomic.Int64
 }
 
 // Open connects to Postgres and, when redisURL is non-empty, to Redis.

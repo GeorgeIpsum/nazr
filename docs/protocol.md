@@ -24,6 +24,7 @@ Every response the handler writes carries an `X-Request-Id` header (a ULID). On 
 | `POST /admin/keys` | admin token | 201 | Create a key |
 | `DELETE /admin/keys/{id}` | admin token | 204 | Revoke a key |
 | `POST /admin/keys/{id}/secret` | admin token | 200 | Replace a key's siteverify secret; the new one is returned once |
+| `POST /admin/keys/{id}/deletions` | admin token | 200 | Delete everything stored about one visitor of a key; the identifier is in the body; see [Deleting a visitor's data](#deleting-a-visitors-data) |
 | `GET /admin/keys/{id}/canvas-probe` | admin token | 200 | Canvas-probe entropy report for a key; 404 `not_found` for an id that is not a UUID; see [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report) |
 | `GET /widget/v1/loader.js` | none | 200 | Widget loader script; only when the widget assets are present |
 | `GET /widget/v1/frame?k=&b=` | key in `k` | 200 | Widget frame document with a fresh challenge, bound to the optional value in `b`; 400 `bad_request` for an invalid `b` or query string, 403 for an unknown or revoked key, 503 `store_unavailable` when the key store is unreachable, 503 `signing_unavailable` when there is no signing key; only when the assets are present |
@@ -166,7 +167,8 @@ There is no `info.country` because no geo source was loaded, and no `tls` or `h2
 | 403 | `unauthorized` | `x-api-key` missing, malformed, or unknown (admin routes: wrong token) |
 | 403 | `key_revoked` | The key has been revoked |
 | 403 | `origin_not_allowed` | `Origin` is not in the key's allowed origins |
-| 404 | `not_found` | Unknown path, wrong method on a known path, unknown key ID on revoke, admin routes when `NAZR_ADMIN_TOKEN` is unset |
+| 404 | `not_found` | Unknown path, wrong method on a known path, unknown key ID on revoke or on a deletion, admin routes when `NAZR_ADMIN_TOKEN` is unset |
+| 409 | `too_many_visitors` | `POST /admin/keys/{id}/deletions` only: the thumbmark or device hash selects more visitors than `max_visitors`; the body also has `matched_visitors` |
 | 413 | `payload_too_large` | Body exceeds `NAZR_BODY_LIMIT` (default 256 KiB) |
 | 429 | `rate_limited` | Per-key (or per-IP for `/beacon`) limit exceeded; `Retry-After` is in seconds |
 | 500 | `internal` | Recovered panic |
@@ -467,7 +469,8 @@ Requires `Authorization: Bearer <NAZR_ADMIN_TOKEN>`. When the token is unset the
 | `GET /admin/keys` | 200, array of keys. Each has `secret_prefix`, the first 8 characters of the siteverify secret (empty for a key created before Phase 2a); never the secret or key themselves |
 | `POST /admin/keys` body `{"label": "site", "allowed_origins": ["https://example.com"], "rate_limit_per_minute": 120}` | 201, key object including `key`, the plaintext, shown once. `label` is required. Each `allowed_origins` entry must be `*` or `scheme://host[:port]` (the host may start with `*.` and may not contain `;`, `,` or `'`, which would split the widget frame's `frame-ancestors` list); anything else is a 400 `bad_request` naming the entry. The object also includes `secret` (`nzs_...`), the key's siteverify secret, shown once, and `secret_prefix` |
 | `POST /admin/keys/{id}/secret` | 200 `{"id": "<id>", "secret": "nzs_..."}`: a new siteverify secret, shown once. The old one stops working immediately. 404 `not_found` for an unknown id |
-| `DELETE /admin/keys/{id}` | 204, or 404 `not_found` |
+| `DELETE /admin/keys/{id}` | 204, or 404 `not_found`. It revokes the key and deletes no row |
+| `POST /admin/keys/{id}/deletions` body `{"selector": {"kind": "visitor", "value": "<id>"}}` | 200 with the counts per table; see [Deleting a visitor's data](#deleting-a-visitors-data) |
 
 `GET /admin/keys/{id}/canvas-probe` returns the canvas-probe entropy report of a key over the last 30 days. An id that is not a UUID gets 404 `not_found`; a well-formed id that names no key simply has no events, so the report is 200 with zero counts and the verdict `insufficient_data`. Its fields are in [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report).
 
@@ -497,7 +500,67 @@ Requires `Authorization: Bearer <NAZR_ADMIN_TOKEN>`. When the token is unset the
 
 Counts are over report rows, except `events_unmatched`. A report is matched when the key has a `/thumbmark` event with the same `nonce` within 10 minutes of it, in either direction (the most recent one is used). `unmatched` counts widget reports with no page call carrying the same nonce (stock client, cached call, or a forged report). `events_unmatched` counts the key's `/thumbmark` events in the window that carry a nonce but have no widget report with that nonce within 10 minutes (the iframe was blocked or never ran, or the caller never loaded the page). Among matched reports, `ip_mismatch` is a differing IP hash, `ja4_mismatch` a differing raw JA4 string, `ja4_unknown` a pair where either side has no JA4 (such as `plain` mode), and `ua_mismatch` a differing raw `User-Agent`. The correlation verdict is computed on read and does not feed the danger score. `pass`, `inconclusive` and `pow_failed` count report rows by the verdict stored at report time (`invalid` reports are never stored). `interactive` and `interactive_failed` count reports upgraded by `POST /widget/interact` to that verdict; an upgraded report is no longer counted in `inconclusive`. `interaction_signals` counts, over the `interactive_failed` reports, how often each [interaction rule](signals.md#interaction-rules) fired (a report can count under several); it is always present and `{}` when there are none. `verified` counts tokens spent at siteverify and `replayed` counts reports whose token was presented again after being spent. `allowed_origins` is unchanged: it still scopes `/thumbmark` and the widget frame. What it does and does not detect is in [widget.md](widget.md#what-the-summary-shows).
 
-Revocation takes effect within the key-cache TTL (60 seconds), because the cache is keyed by key hash and is not invalidated on revoke. The same operations are available offline as `nazr keys create|list|revoke|secret-rotate`, and `nazr signing rotate|list` manages the widget signing keys.
+Revocation takes effect within the key-cache TTL (60 seconds), because the cache is keyed by key hash and is not invalidated on revoke. With Redis it can take up to two minutes: a process can copy an entry that another process cached up to 60 seconds earlier, and keeps it for its own 60 seconds. The same operations are available offline as `nazr keys create|list|revoke|secret-rotate`, and `nazr signing rotate|list` manages the widget signing keys.
+
+### Deleting a visitor's data
+
+`POST /admin/keys/{id}/deletions` deletes everything nazr stores about the visitors that one identifier names under the key `{id}`. `nazr visitors delete` does the same from a shell. The procedure for an operator, and what a deletion does not reach (backups, the browser's storage, a token or ticket until it expires), are in [operations.md](operations.md#retention-and-deletion).
+
+The admin token is one bearer value that already creates and revokes keys. With this route it can also delete visitor data, and a deletion cannot be undone.
+
+```json
+{
+  "selector": { "kind": "visitor", "value": "01KDZ3M8Q2X7W5T9R4B6N0PCAV" },
+  "max_visitors": 1,
+  "follow_nonce": false,
+  "dry_run": false
+}
+```
+
+Only `selector` is required. **The identifier travels in the body, never in the path or the query**, so that it reaches no access log between the caller and nazr. nazr's own request log and the `visitor data deleted` line it writes for a completed deletion do not hold it either.
+
+| `kind` | `value` | Where a consumer has it | What is deleted |
+|---|---|---|---|
+| `visitor` | Page visitor id, a 26-character ULID | `visitorId` in the `/thumbmark` response; `correlation.page_visitor_id` from siteverify | The visitor, its thumbmark rows and every event of the key with that visitor id |
+| `thumbmark` | 32 lowercase hexadecimal characters | `thumbmark` in the `/thumbmark` response; `correlation.page_thumbmark` from siteverify | For each visitor of the key that showed the thumbmark, everything the `visitor` kind deletes: the whole visitor, including its events and rows under other thumbmarks |
+| `frame_visitor` | Frame visitor id, a 26-character ULID | The token's `vid`; `visitor_id` from the report and from siteverify | The frame visitor, its device hashes and every widget report of the key with that visitor id |
+| `device_hash` | 32 lowercase hexadecimal characters | The token's `fp`; `fingerprint` from the report and from siteverify | For each frame visitor of the key that showed the hash, everything the `frame_visitor` kind deletes, and every widget report of the key with that device hash, including reports that earned no token |
+
+- A visitor whose row was already pruned by retention is still found through its events or reports.
+- `max_visitors` (default 1) guards the two kinds that can be shared by identical devices. A `thumbmark` or `device_hash` that selects more visitors is refused with 409 and the number it selected. Look at a `dry_run`, then repeat with a higher value. One device can be several visitors, so a refusal does not by itself mean that other people share the value.
+- A page visitor and a frame visitor of one browser share no identifier. Their one link is the challenge id, when the page sent it as `nonce` with `/thumbmark`. `linked` counts the visitors of the other kind reached through that link. `follow_nonce: true` deletes them too, one step only, and `max_visitors` bounds them separately. It is off by default because the page supplies the nonce and nazr does not verify that it came from the same browser.
+- `dry_run: true` counts what would be deleted and deletes nothing.
+- When `NAZR_LOG_RETENTION` is set, a page-side deletion also deletes the stored `/log` bodies whose `thumbmark` is one of the deleted visitors' thumbmarks, under this key and among the logs stored without a key.
+
+```json
+{
+  "deletion_id": "01KDZ3QH5S8E1Y2D7G9J4KXMTB",
+  "dry_run": false,
+  "complete": true,
+  "matched": true,
+  "deleted": {
+    "visitors": 1, "visitor_thumbmarks": 2, "events": 41,
+    "widget_visitors": 0, "widget_visitor_hashes": 0, "widget_reports": 0,
+    "client_logs": 0
+  },
+  "linked": { "page_visitors": 0, "frame_visitors": 1 }
+}
+```
+
+| Status | Meaning |
+|---|---|
+| 200 | A completed deletion, a dry run, or an identifier that matched nothing (`matched: false`, zero counts, no `deletion_id`). Deleting twice is not an error |
+| 200 with `complete: false` | The handler works for at most 20 seconds. A deletion that is not finished by then answers with the counts so far and no `deletion_id`. Repeat the same request until `complete` is `true`; the repeat finds what is left |
+| 400 `bad_request` | Malformed body, unknown `kind`, a `value` that does not have the kind's format, or a negative `max_visitors` |
+| 404 `not_found` | `{id}` is not a UUID or names no key. A revoked key is still a key |
+| 409 `too_many_visitors` | The guard refused: `{"error": "too_many_visitors", "message": "...", "matched_visitors": 3}`. Nothing was deleted, except when the selection grew past the limit while the deletion ran (a new visitor showed the value): then events and thumbmark rows of the earlier selection may be gone, no visitor row is, and a request with a higher `max_visitors` finishes it |
+| 503 `store_unavailable` | The database failed. Repeat the request |
+
+`deletion_id` names the audit row of a completed deletion (table `deletion_log`): the key, the kind, the time, the counts and this request's `X-Request-Id`. The row holds no identifier, so keep the `deletion_id` with your own record of the request. A response says nothing to the visitor: it goes to the caller, and an identifier that matches nothing answers like one that matched.
+
+After a deletion the browser's next `/thumbmark` call is a new visitor (`visitor.isNew: true` and a new `visitorId`), and the frame's next report gets a new `vid` with `vsrc: "new"`. Deletion is not opt-out. The browser is recorded again from its next visit.
+
+There is no route that deletes all data of a key or runs retention: `nazr keys purge` and `nazr retention run` are commands ([configuration.md](configuration.md#subcommands)).
 
 ## Client setup
 

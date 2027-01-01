@@ -90,6 +90,9 @@ type fakeStore struct {
 	uaErr    error // UAJA4Families
 	logErr   error // InsertClientLog
 
+	deleteCalls []store.DeleteRequest
+	deleteFn    func(store.DeleteRequest) (store.DeletionResult, error)
+
 	visitorErr     error
 	visitorCalls   []store.WidgetVisitorInput
 	widgetVisitors map[string]string // visitor id -> key id
@@ -699,6 +702,19 @@ func (f *fakeStore) MarkWidgetVerified(_ context.Context, keyID, id string) (sto
 		return *r, nil
 	}
 	return store.WidgetReport{}, store.ErrNotFound
+}
+
+// DeleteVisitorData records the request and answers with deleteFn, or like
+// the store for a selector that matched nothing.
+func (f *fakeStore) DeleteVisitorData(_ context.Context, req store.DeleteRequest) (store.DeletionResult, error) {
+	f.mu.Lock()
+	f.deleteCalls = append(f.deleteCalls, req)
+	fn := f.deleteFn
+	f.mu.Unlock()
+	if fn == nil {
+		return store.DeletionResult{Complete: true}, nil
+	}
+	return fn(req)
 }
 
 func (f *fakeStore) WidgetReportCorrelation(_ context.Context, keyID, id string, window time.Duration) (store.WidgetCorrelation, error) {

@@ -503,3 +503,42 @@ func TestAccessLogInvalidValues(t *testing.T) {
 		}
 	}
 }
+
+// NAZR_VISITOR_RETENTION is off by default, so an upgrade deletes no page
+// visitor, and a positive value below the match window is a start-up error.
+func TestVisitorRetention(t *testing.T) {
+	c, err := Load(lookupFrom(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.VisitorRetention != 0 {
+		t.Fatalf("default VisitorRetention = %v, want 0", c.VisitorRetention)
+	}
+	for _, tc := range []struct {
+		retention, window string
+		ok                bool
+	}{
+		{"0", "", true}, {"0s", "720h", true}, {"-1h", "", true}, // off, whatever the window
+		{"720h", "", true}, {"2160h", "", true}, {"48h", "48h", true}, {"1h", "0", true},
+		{"719h59m", "", false}, {"1h", "", false}, {"47h", "48h", false}, {"1ns", "1h", false},
+	} {
+		env := map[string]string{"NAZR_VISITOR_RETENTION": tc.retention}
+		if tc.window != "" {
+			env["NAZR_VISITOR_MATCH_WINDOW"] = tc.window
+		}
+		c, err := Load(lookupFrom(env))
+		if err != nil {
+			t.Fatalf("%v: %v", env, err)
+		}
+		err = c.Validate()
+		if (err == nil) != tc.ok {
+			t.Errorf("%v: Validate = %v, want ok %v", env, err, tc.ok)
+		}
+		if err != nil && (!strings.Contains(err.Error(), "NAZR_VISITOR_RETENTION") || !strings.Contains(err.Error(), "NAZR_VISITOR_MATCH_WINDOW")) {
+			t.Errorf("%v: the error does not name both variables: %v", env, err)
+		}
+	}
+	if _, err := Load(lookupFrom(map[string]string{"NAZR_VISITOR_RETENTION": "ninety days"})); err == nil {
+		t.Error("a value that is not a duration was accepted")
+	}
+}

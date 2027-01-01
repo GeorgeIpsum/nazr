@@ -46,8 +46,8 @@ func TestInsertWidgetReportAndPrune(t *testing.T) {
 		t.Fatalf("expected NULL ip/components: %v %v %v", nullIP, nullComps, err)
 	}
 	n, err := s.Prune(ctx, now.Add(-60*time.Hour), time.Time{}, time.Time{}, 10)
-	if err != nil || n != 1 {
-		t.Fatalf("prune: %d %v", n, err)
+	if err != nil || n != (PruneResult{WidgetReports: 1}) {
+		t.Fatalf("prune: %+v %v", n, err)
 	}
 	var left int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM widget_reports WHERE id = $1`, ids[0]).Scan(&left); err != nil || left != 0 {
@@ -194,7 +194,7 @@ func TestWidgetSummaryInteractionSignals(t *testing.T) {
 }
 
 // reportV inserts r with defaults filled in for the fields tests do not care about.
-func reportV(t *testing.T, s *Store, r WidgetReport) WidgetReport {
+func reportV(t testing.TB, s *Store, r WidgetReport) WidgetReport {
 	t.Helper()
 	if r.ID == "" {
 		r.ID = newID()
@@ -491,7 +491,7 @@ func TestWidgetCorrelationPageIdentifiers(t *testing.T) {
 	ctx := context.Background()
 	k, _ := s.CreateKey(ctx, NewKey{Hash: "a", Prefix: "aaaaaaaa"})
 	now := time.Now().UTC().Truncate(time.Second)
-	visitorID := newID()
+	visitorID := newVisitor(t, s, k.ID)
 	r := reportV(t, s, WidgetReport{APIKeyID: k.ID, Nonce: "n1", Thumbmark: "frame-tm", CreatedAt: now})
 	if err := s.InsertEvent(ctx, Event{ID: newID(), APIKeyID: k.ID, VisitorID: visitorID, Thumbmark: "page-tm",
 		Nonce: "n1", CreatedAt: now}); err != nil {

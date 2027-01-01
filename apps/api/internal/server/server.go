@@ -46,6 +46,7 @@ type StoreAPI interface {
 	UpgradeWidgetReport(ctx context.Context, keyID, id, verdict string, interaction json.RawMessage, issuedAt *time.Time) (store.WidgetReport, error)
 	ResolveWidgetVisitor(ctx context.Context, in store.WidgetVisitorInput) (store.WidgetVisitor, error)
 	WidgetReportCorrelation(ctx context.Context, keyID, id string, window time.Duration) (store.WidgetCorrelation, error)
+	DeleteVisitorData(ctx context.Context, req store.DeleteRequest) (store.DeletionResult, error)
 }
 
 // IntelAPI is the subset of *ipintel.Service the server uses.
@@ -133,6 +134,9 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET /admin/keys/{id}/canvas-probe", s.route("admin", admin(http.HandlerFunc(s.handleCanvasProbeReport))))
 	mux.Handle("GET /admin/keys/{id}/widget", s.route("admin", admin(http.HandlerFunc(s.handleWidgetSummary))))
 	mux.Handle("POST /admin/keys/{id}/secret", s.route("admin", admin(http.HandlerFunc(s.handleRotateSecret))))
+	// One visitor's data. A key purge has no route: it runs for as long as
+	// the key has data (nazr keys purge).
+	mux.Handle("POST /admin/keys/{id}/deletions", s.route("admin", admin(http.HandlerFunc(s.handleDeleteVisitorData))))
 
 	if d.Signing != nil {
 		mux.Handle("GET /widget/v1/jwks.json", s.route("widget_jwks", s.globalCORS(http.HandlerFunc(s.handleWidgetJWKS))))

@@ -90,7 +90,7 @@ func TestPruneCutoffs(t *testing.T) {
 	}
 
 	// The defaults: events for 2160h, logs kept, visitors for 720h.
-	events, logs, visitors := pruneCutoffs(load(nil), now)
+	events, logs, visitors, pageVisitors := pruneCutoffs(load(nil), now)
 	if want := now.Add(-2160 * time.Hour); !events.Equal(want) {
 		t.Errorf("default events cutoff %v, want %v", events, want)
 	}
@@ -101,9 +101,25 @@ func TestPruneCutoffs(t *testing.T) {
 		t.Errorf("default visitors cutoff %v, want %v", visitors, want)
 	}
 
+	if !pageVisitors.IsZero() {
+		t.Errorf("default page visitors cutoff %v, want zero (page visitors are not pruned)", pageVisitors)
+	}
+
+	// Page visitors follow NAZR_VISITOR_RETENTION and nothing else; zero and
+	// a negative value leave them alone.
+	if _, _, _, pv := pruneCutoffs(load(map[string]string{"NAZR_VISITOR_RETENTION": "2160h"}), now); !pv.Equal(now.Add(-2160 * time.Hour)) {
+		t.Errorf("page visitors cutoff %v, want %v", pv, now.Add(-2160*time.Hour))
+	}
+	if _, _, _, pv := pruneCutoffs(load(map[string]string{"NAZR_VISITOR_RETENTION": "0", "NAZR_EVENT_RETENTION": "24h"}), now); !pv.IsZero() {
+		t.Errorf("zero visitor retention: cutoff %v, want zero", pv)
+	}
+	if _, _, _, pv := pruneCutoffs(config.Config{VisitorRetention: -time.Hour}, now); !pv.IsZero() {
+		t.Errorf("negative visitor retention: cutoff %v, want zero", pv)
+	}
+
 	// Zero retention leaves the table alone; the visitor cutoff follows the
 	// match window and neither retention.
-	events, logs, visitors = pruneCutoffs(load(map[string]string{
+	events, logs, visitors, _ = pruneCutoffs(load(map[string]string{
 		"NAZR_EVENT_RETENTION": "0", "NAZR_LOG_RETENTION": "0", "NAZR_VISITOR_MATCH_WINDOW": "48h",
 	}), now)
 	if !events.IsZero() || !logs.IsZero() {
@@ -113,7 +129,7 @@ func TestPruneCutoffs(t *testing.T) {
 		t.Errorf("visitors cutoff %v, want %v", visitors, want)
 	}
 
-	events, logs, visitors = pruneCutoffs(load(map[string]string{
+	events, logs, visitors, _ = pruneCutoffs(load(map[string]string{
 		"NAZR_EVENT_RETENTION": "24h", "NAZR_LOG_RETENTION": "90m",
 	}), now)
 	if !events.Equal(now.Add(-24*time.Hour)) || !logs.Equal(now.Add(-90*time.Minute)) || !visitors.Equal(now.Add(-720*time.Hour)) {
@@ -121,7 +137,7 @@ func TestPruneCutoffs(t *testing.T) {
 	}
 
 	// A negative duration is treated as off, not as a cutoff in the future.
-	events, logs, _ = pruneCutoffs(config.Config{EventRetention: -time.Hour, LogRetention: -time.Hour}, now)
+	events, logs, _, _ = pruneCutoffs(config.Config{EventRetention: -time.Hour, LogRetention: -time.Hour}, now)
 	if !events.IsZero() || !logs.IsZero() {
 		t.Errorf("negative retention: events %v logs %v", events, logs)
 	}
@@ -154,7 +170,8 @@ func TestServePrintConfig(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"NAZR_TLS_MODE": "terminate", "NAZR_LISTEN_ADDR": ":443", "NAZR_EVENT_RETENTION": "2160h0m0s", "NAZR_LOG_RETENTION": "0s",
-		"NAZR_ACCESS_LOG": "all", "NAZR_ACCESS_LOG_SKIP": "healthz,readyz", "NAZR_ACCESS_LOG_IP": "hash",
+		"NAZR_VISITOR_RETENTION": "0s",
+		"NAZR_ACCESS_LOG":        "all", "NAZR_ACCESS_LOG_SKIP": "healthz,readyz", "NAZR_ACCESS_LOG_IP": "hash",
 		"NAZR_ACCESS_LOG_UA": "family", "NAZR_ACCESS_LOG_SAMPLE_RATE": "1",
 	} {
 		if got[k] != want {
