@@ -19,13 +19,37 @@ import (
 	"nazr/api/internal/store"
 )
 
-// WriteError writes the standard JSON error body.
+// WriteError writes the standard JSON error body. It then hands code to the
+// first writer on w's Unwrap chain that has NoteErrorCode(string); the
+// server's request log reads it there. Without such a writer nothing more
+// happens.
 func WriteError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false) // match the server's writeJSON
 	_ = enc.Encode(map[string]string{"error": code, "message": message})
+	noteErrorCode(w, code)
+}
+
+// maxUnwrap bounds the walk of noteErrorCode, so that a writer whose Unwrap
+// returns itself cannot hold a request.
+const maxUnwrap = 16
+
+func noteErrorCode(w http.ResponseWriter, code string) {
+	for range maxUnwrap {
+		if n, ok := w.(interface{ NoteErrorCode(string) }); ok {
+			n.NoteErrorCode(code)
+			return
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		if w = u.Unwrap(); w == nil {
+			return
+		}
+	}
 }
 
 // KeyResolver looks up and touches API keys.
@@ -315,6 +339,31 @@ type MiddlewareOptions struct {
 	// Origin on same-origin POSTs; origin scoping for the widget is enforced
 	// at the frame instead.
 	SkipOrigin bool
+
+	// OnKey, when not nil, is called once per request directly after the
+	// lookup returned a key and before the revocation, origin and rate
+	// checks, so a caller outside the middleware learns which key a refused
+	// request named. It is not called for a missing, malformed or unknown
+	// key. The key is shared with the cache and read-only.
+	OnKey func(r *http.Request, key *store.APIKey)
+
+	// Logger receives the middleware's own lines (a failed key lookup, a
+	// failed rate limiter, a failed key touch), each with the request_id
+	// read from the X-Request-Id response header when one is set. Nil keeps
+	// slog's default logger and adds no request id.
+	Logger *slog.Logger
+}
+
+// logger returns the logger for a middleware line about the request answered
+// through w.
+func (o MiddlewareOptions) logger(w http.ResponseWriter) *slog.Logger {
+	if o.Logger == nil {
+		return slog.Default()
+	}
+	if id := w.Header().Get("X-Request-Id"); id != "" {
+		return o.Logger.With("request_id", id)
+	}
+	return o.Logger
 }
 
 // Middleware authenticates requests by the x-api-key header, enforces origin
@@ -342,13 +391,16 @@ func MiddlewareOpts(r KeyResolver, l Limiter, defaultRate int, cache *KeyCache, 
 			hash := HashKey(plain)
 			key, err := cache.resolve(ctx, r, hash)
 			if err != nil {
-				slog.Error("auth: key lookup failed", "err", err)
+				o.logger(w).Error("auth: key lookup failed", "err", err)
 				WriteError(w, http.StatusServiceUnavailable, "store_unavailable", "key lookup unavailable")
 				return
 			}
 			if key == nil {
 				WriteError(w, http.StatusForbidden, "unauthorized", "invalid API key")
 				return
+			}
+			if o.OnKey != nil {
+				o.OnKey(req, key)
 			}
 			if key.RevokedAt != nil {
 				WriteError(w, http.StatusForbidden, "key_revoked", "API key has been revoked")
@@ -360,14 +412,14 @@ func MiddlewareOpts(r KeyResolver, l Limiter, defaultRate int, cache *KeyCache, 
 			}
 			ok, retry, err := AllowKey(ctx, l, key, defaultRate)
 			if err != nil {
-				slog.Warn("auth: rate limiter failed, allowing request", "err", err)
+				o.logger(w).Warn("auth: rate limiter failed, allowing request", "err", err)
 			} else if !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(retry.Seconds())))))
 				WriteError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded")
 				return
 			}
 			if err := r.TouchKey(ctx, key.ID); err != nil {
-				slog.Warn("auth: touch key failed", "err", err)
+				o.logger(w).Warn("auth: touch key failed", "err", err)
 			}
 			next.ServeHTTP(w, req.WithContext(context.WithValue(ctx, ctxKey{}, key)))
 		})

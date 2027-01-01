@@ -60,6 +60,13 @@ type Config struct {
 	LogLevel           string   `env:"NAZR_LOG_LEVEL" envDefault:"info"`
 	LogFormat          string   `env:"NAZR_LOG_FORMAT" envDefault:"json"`
 
+	// Request log: one line per request on the public listener.
+	AccessLog           string   `env:"NAZR_ACCESS_LOG" envDefault:"all"`                 // all, errors or off
+	AccessLogSkip       []string `env:"NAZR_ACCESS_LOG_SKIP" envDefault:"healthz,readyz"` // route names; "none" for an empty list
+	AccessLogIP         string   `env:"NAZR_ACCESS_LOG_IP" envDefault:"hash"`             // none, hash, truncated or raw
+	AccessLogUA         string   `env:"NAZR_ACCESS_LOG_UA" envDefault:"family"`           // none, family or raw
+	AccessLogSampleRate float64  `env:"NAZR_ACCESS_LOG_SAMPLE_RATE" envDefault:"1"`       // share of lines with a status below 400
+
 	// Intel.
 	MaxMindAccountID     string   `env:"NAZR_MAXMIND_ACCOUNT_ID"`
 	MaxMindLicenseKey    string   `env:"NAZR_MAXMIND_LICENSE_KEY" secret:"true"`
@@ -100,6 +107,25 @@ type Config struct {
 // Load turns it into an empty string. An empty value cannot: the env library
 // treats it as unset and applies the default, and a preset fills it.
 const AddrOff = "off"
+
+// AccessLogSkipNone is the value (case-insensitive) of NAZR_ACCESS_LOG_SKIP
+// that gives an empty skip list. An empty value cannot, for the reason given
+// at AddrOff. The word is not "off", so that it cannot be read as turning the
+// request log off.
+const AccessLogSkipNone = "none"
+
+// AccessLogUnrouted is the route name of a request the mux answered itself:
+// a redirect to a clean path, a request target "*", a CONNECT.
+const AccessLogUnrouted = "unrouted"
+
+// AccessLogRoutes are the route names NAZR_ACCESS_LOG_SKIP accepts: the names
+// the server gives its routes, which are also the route label of
+// nazr_requests_total, and AccessLogUnrouted. A test in internal/server
+// asserts that the list equals the names the server registers.
+var AccessLogRoutes = []string{
+	"thumbmark", "preflight", "widget_report", "widget_interact", "beacon", "log", "healthz", "readyz", "admin",
+	"widget_jwks", "widget_siteverify", "widget", "demo", "root", "not_found", AccessLogUnrouted,
+}
 
 type edgeHeader struct {
 	env   string
@@ -159,6 +185,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			*h.field = ""
 		}
 	}
+	if len(c.AccessLogSkip) == 1 && strings.EqualFold(c.AccessLogSkip[0], AccessLogSkipNone) {
+		c.AccessLogSkip = nil
+	}
 	applyPreset(&c, environ)
 	if c.ACMEDir == "" && len(c.ACMEDomains) > 0 {
 		c.ACMEDir = filepath.Join(c.DataDir, "acme")
@@ -217,6 +246,30 @@ func (c Config) Validate() error {
 	case "raw", "hash":
 	default:
 		errs = append(errs, fmt.Errorf("NAZR_STORE_IP: %q is not one of raw|hash", c.StoreIP))
+	}
+	switch c.AccessLog {
+	case "all", "errors", "off":
+	default:
+		errs = append(errs, fmt.Errorf("NAZR_ACCESS_LOG: %q is not one of all|errors|off", c.AccessLog))
+	}
+	for _, name := range c.AccessLogSkip {
+		if !slices.Contains(AccessLogRoutes, name) {
+			errs = append(errs, fmt.Errorf("NAZR_ACCESS_LOG_SKIP: %q is not a route name (%s), and %q stands alone", name, strings.Join(AccessLogRoutes, "|"), AccessLogSkipNone))
+		}
+	}
+	switch c.AccessLogIP {
+	case "none", "hash", "truncated", "raw":
+	default:
+		errs = append(errs, fmt.Errorf("NAZR_ACCESS_LOG_IP: %q is not one of none|hash|truncated|raw", c.AccessLogIP))
+	}
+	switch c.AccessLogUA {
+	case "none", "family", "raw":
+	default:
+		errs = append(errs, fmt.Errorf("NAZR_ACCESS_LOG_UA: %q is not one of none|family|raw", c.AccessLogUA))
+	}
+	// The negated form also refuses NaN.
+	if !(c.AccessLogSampleRate >= 0 && c.AccessLogSampleRate <= 1) {
+		errs = append(errs, fmt.Errorf("NAZR_ACCESS_LOG_SAMPLE_RATE: %v is outside [0,1]", c.AccessLogSampleRate))
 	}
 	if c.CollectSampleRate < 0 || c.CollectSampleRate > 1 {
 		errs = append(errs, fmt.Errorf("NAZR_COLLECT_SAMPLE_RATE: %v is outside [0,1]", c.CollectSampleRate))

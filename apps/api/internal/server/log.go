@@ -54,7 +54,7 @@ func (s *server) handleLog(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			storeErrorsTotal.WithLabelValues(opLogKeyLookup).Inc()
 			s.Logger.Warn("server: log key lookup failed", "err", err, "request_id", requestIDFrom(ctx))
-		} else if k != nil && k.RevokedAt == nil {
+		} else if noteKey(r, k); k != nil && k.RevokedAt == nil {
 			id := k.ID
 			keyID = &id
 		}

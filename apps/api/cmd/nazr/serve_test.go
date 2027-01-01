@@ -52,6 +52,33 @@ func TestProxyNotices(t *testing.T) {
 	}
 }
 
+func TestAccessLogNotices(t *testing.T) {
+	run := func(env map[string]string) string {
+		cfg, err := config.Load(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		logAccessLogNotices(cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+		return buf.String()
+	}
+	out := run(map[string]string{"NAZR_STORE_IP": "hash", "NAZR_ACCESS_LOG_IP": "raw"})
+	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, "NAZR_ACCESS_LOG_IP=raw") || !strings.Contains(out, "NAZR_STORE_IP=hash") {
+		t.Fatalf("hash storage with raw log addresses: %q", out)
+	}
+	for _, env := range []map[string]string{
+		nil,
+		{"NAZR_STORE_IP": "hash"},
+		{"NAZR_ACCESS_LOG_IP": "raw"},
+		{"NAZR_STORE_IP": "hash", "NAZR_ACCESS_LOG_IP": "truncated"},
+		{"NAZR_STORE_IP": "hash", "NAZR_ACCESS_LOG_IP": "raw", "NAZR_ACCESS_LOG": "off"},
+	} {
+		if out := run(env); out != "" {
+			t.Fatalf("%v: unexpected line %q", env, out)
+		}
+	}
+}
+
 func TestPruneCutoffs(t *testing.T) {
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	load := func(env map[string]string) config.Config {
@@ -127,6 +154,8 @@ func TestServePrintConfig(t *testing.T) {
 	}
 	for k, want := range map[string]string{
 		"NAZR_TLS_MODE": "terminate", "NAZR_LISTEN_ADDR": ":443", "NAZR_EVENT_RETENTION": "2160h0m0s", "NAZR_LOG_RETENTION": "0s",
+		"NAZR_ACCESS_LOG": "all", "NAZR_ACCESS_LOG_SKIP": "healthz,readyz", "NAZR_ACCESS_LOG_IP": "hash",
+		"NAZR_ACCESS_LOG_UA": "family", "NAZR_ACCESS_LOG_SAMPLE_RATE": "1",
 	} {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)

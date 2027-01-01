@@ -132,6 +132,7 @@ func (s *server) handleSiteverify(w http.ResponseWriter, r *http.Request) {
 		storeUnavailable(w, "key lookup unavailable")
 		return
 	}
+	noteKey(r, key)
 	if key == nil || key.RevokedAt != nil {
 		writeJSON(w, http.StatusUnauthorized, siteverifyFailure(svInvalidSecret))
 		return

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -155,7 +156,8 @@ func setStatusSource(intel IntelAPI) {
 	statusFunc.Store(&f)
 }
 
-// statusRecorder captures the response status for metrics.
+// statusRecorder captures the response status for the metrics, the recover
+// middleware and the request log.
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -176,6 +178,25 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 }
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// FlushError flushes the writer below. It stands beside Flush because
+// http.ResponseController.Flush stops at the first writer that has either
+// method: with Flush alone it would return nil when the flush below failed or
+// is not supported.
+//
+// A flush sends the response header, as a 200 when the handler set no status,
+// so it is recorded as the first status. Only a writer that cannot flush has
+// sent nothing.
+func (s *statusRecorder) FlushError() error {
+	err := http.NewResponseController(s.ResponseWriter).Flush()
+	if s.status == 0 && !errors.Is(err, http.ErrNotSupported) {
+		s.status = http.StatusOK
+	}
+	return err
+}
+
+// Flush makes the recorder an http.Flusher through any number of wrappers.
+func (s *statusRecorder) Flush() { _ = s.FlushError() }
 
 // withMetrics records request count and latency under route. A panic passing
 // through is counted as 500 and re-raised for the recover middleware.

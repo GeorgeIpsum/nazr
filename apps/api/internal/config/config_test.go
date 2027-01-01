@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -414,6 +415,91 @@ func TestValidateProxySecretHeaderToken(t *testing.T) {
 	for _, name := range []string{"x-origin-verify", "X-Origin-Verify", " x-origin-verify ", "x_origin.verify", "X0", "!#$%&'*+-.^_`|~09azAZ"} {
 		if err := validate(name); err != nil {
 			t.Errorf("%q: %v", name, err)
+		}
+	}
+}
+
+func TestAccessLogDefaults(t *testing.T) {
+	c, err := Load(lookupFrom(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AccessLog != "all" || !reflect.DeepEqual(c.AccessLogSkip, []string{"healthz", "readyz"}) || c.AccessLogIP != "hash" ||
+		c.AccessLogUA != "family" || c.AccessLogSampleRate != 1 {
+		t.Fatalf("defaults: %q %q %q %q %v", c.AccessLog, c.AccessLogSkip, c.AccessLogIP, c.AccessLogUA, c.AccessLogSampleRate)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	// None of the five is a secret.
+	r := c.Redacted()
+	for k, want := range map[string]string{"NAZR_ACCESS_LOG": "all", "NAZR_ACCESS_LOG_SKIP": "healthz,readyz", "NAZR_ACCESS_LOG_IP": "hash",
+		"NAZR_ACCESS_LOG_UA": "family", "NAZR_ACCESS_LOG_SAMPLE_RATE": "1"} {
+		if r[k] != want {
+			t.Errorf("Redacted %s = %q, want %q", k, r[k], want)
+		}
+	}
+	// An empty value is unset, so it gives the default and not an empty list.
+	c, err = Load(lookupFrom(map[string]string{"NAZR_ACCESS_LOG_SKIP": ""}))
+	if err != nil || !reflect.DeepEqual(c.AccessLogSkip, []string{"healthz", "readyz"}) {
+		t.Fatalf("empty skip list: %q, %v", c.AccessLogSkip, err)
+	}
+}
+
+func TestAccessLogSkipList(t *testing.T) {
+	for _, v := range []string{"none", "NONE", " none "} {
+		c, err := Load(lookupFrom(map[string]string{"NAZR_ACCESS_LOG_SKIP": v}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.AccessLogSkip) != 0 {
+			t.Errorf("NAZR_ACCESS_LOG_SKIP=%q: %q, want an empty list", v, c.AccessLogSkip)
+		}
+		if err := c.Validate(); err != nil {
+			t.Errorf("NAZR_ACCESS_LOG_SKIP=%q: %v", v, err)
+		}
+	}
+	// Every route name is accepted, the mux's own answers included.
+	c, err := Load(lookupFrom(map[string]string{"NAZR_ACCESS_LOG_SKIP": strings.Join(AccessLogRoutes, ", ")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil || !reflect.DeepEqual(c.AccessLogSkip, AccessLogRoutes) {
+		t.Fatalf("all route names: %q, %v", c.AccessLogSkip, err)
+	}
+	if !slices.Contains(AccessLogRoutes, AccessLogUnrouted) {
+		t.Fatal("unrouted is not a route name")
+	}
+}
+
+func TestAccessLogInvalidValues(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"NAZR_ACCESS_LOG", "on"}, {"NAZR_ACCESS_LOG", "ALL"}, {"NAZR_ACCESS_LOG", "none"},
+		{"NAZR_ACCESS_LOG_SKIP", "healthz,metrics"}, {"NAZR_ACCESS_LOG_SKIP", "off"}, {"NAZR_ACCESS_LOG_SKIP", "none,healthz"},
+		{"NAZR_ACCESS_LOG_SKIP", "Healthz"}, {"NAZR_ACCESS_LOG_SKIP", "/healthz"},
+		{"NAZR_ACCESS_LOG_IP", "off"}, {"NAZR_ACCESS_LOG_IP", "hashed"}, {"NAZR_ACCESS_LOG_IP", "full"},
+		{"NAZR_ACCESS_LOG_UA", "off"}, {"NAZR_ACCESS_LOG_UA", "hash"},
+		{"NAZR_ACCESS_LOG_SAMPLE_RATE", "1.01"}, {"NAZR_ACCESS_LOG_SAMPLE_RATE", "-0.1"}, {"NAZR_ACCESS_LOG_SAMPLE_RATE", "NaN"},
+	} {
+		c, err := Load(lookupFrom(map[string]string{tc[0]: tc[1]}))
+		if err != nil {
+			t.Fatalf("%s=%s: %v", tc[0], tc[1], err)
+		}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), tc[0]+":") {
+			t.Errorf("%s=%s: want an error naming the variable, got %v", tc[0], tc[1], err)
+		}
+	}
+	if _, err := Load(lookupFrom(map[string]string{"NAZR_ACCESS_LOG_SAMPLE_RATE": "half"})); err == nil {
+		t.Error("a sample rate that is not a number loaded")
+	}
+	for _, v := range []string{"0", "0.5", "1"} {
+		c, err := Load(lookupFrom(map[string]string{"NAZR_ACCESS_LOG_SAMPLE_RATE": v, "NAZR_ACCESS_LOG": "errors",
+			"NAZR_ACCESS_LOG_IP": "truncated", "NAZR_ACCESS_LOG_UA": "raw"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Validate(); err != nil {
+			t.Errorf("rate %s: %v", v, err)
 		}
 	}
 }

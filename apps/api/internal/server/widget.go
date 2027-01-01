@@ -171,6 +171,7 @@ func (s *server) handleWidgetFrame(wa *widgetAssets) http.HandlerFunc {
 			storeUnavailable(w, "key store unavailable")
 			return
 		}
+		noteKey(r, k)
 		if k == nil || k.RevokedAt != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return

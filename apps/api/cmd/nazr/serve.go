@@ -127,10 +127,23 @@ func logProxyNotices(cfg config.Config, logger *slog.Logger) {
 	}
 }
 
+// logAccessLogNotices warns when the request log would hold what the database
+// was told not to: whole client addresses beside NAZR_STORE_IP=hash. It does
+// not refuse the combination.
+func logAccessLogNotices(cfg config.Config, logger *slog.Logger) {
+	if cfg.AccessLog == "off" || cfg.AccessLog == "" {
+		return
+	}
+	if cfg.StoreIP == "hash" && cfg.AccessLogIP == "raw" {
+		logger.Warn("NAZR_ACCESS_LOG_IP=raw writes whole client addresses to the request log while NAZR_STORE_IP=hash keeps them out of the database")
+	}
+}
+
 func runServer(cfg config.Config, logw io.Writer) error {
 	logger := newLogger(cfg, logw)
 	logger.Debug("effective config", "config", cfg.Redacted())
 	logProxyNotices(cfg, logger)
+	logAccessLogNotices(cfg, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
