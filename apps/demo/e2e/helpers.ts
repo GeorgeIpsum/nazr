@@ -46,3 +46,48 @@ export async function run(page: Page): Promise<Result> {
   expect(result.thumbmark).toMatch(/^[0-9a-f]{32}$/);
   return result;
 }
+
+/** The stock ThumbmarkJS versions that `public/e2e/stock-client.html` can load. */
+export const STOCK_VERSIONS = ["1.12.0", "1.14.0"] as const;
+export type StockVersion = (typeof STOCK_VERSIONS)[number];
+
+export interface StockRun {
+  /** Status of this load's own `POST <endpoint>/thumbmark`. */
+  status: number;
+  /** The JSON body the stock client posted. */
+  body: Record<string, unknown>;
+  result?: {
+    thumbmark?: string;
+    visitorId?: string;
+    info?: { classification?: unknown };
+  };
+  error?: string;
+}
+
+/**
+ * Loads the stock client page for one version and waits for its own API call.
+ * The response is awaited, so a cached answer cannot stand in for a request.
+ */
+export async function loadStock(page: Page, version: string, ep: string): Promise<StockRun> {
+  const apiResponse = page.waitForResponse(
+    (r) => r.url() === `${ep}/thumbmark` && r.request().method() === "POST",
+  );
+  const q = new URLSearchParams({ key: apiKey(), endpoint: ep, v: version });
+  await page.goto(`/e2e/stock-client.html?${q}`);
+  await page.waitForFunction(
+    () => (window as unknown as { __stockDone: boolean }).__stockDone,
+    undefined,
+    { timeout: 30_000 },
+  );
+  const state = await page.evaluate(() => {
+    const w = window as unknown as { __stockResult?: StockRun["result"]; __stockError?: string };
+    return { result: w.__stockResult, error: w.__stockError };
+  });
+  expect(state.error).toBeUndefined();
+  const response = await apiResponse;
+  return {
+    status: response.status(),
+    body: response.request().postDataJSON() as Record<string, unknown>,
+    ...state,
+  };
+}

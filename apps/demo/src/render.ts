@@ -1,5 +1,6 @@
 import type { ThumbmarkResponse } from "@nazr/thumbmark";
 import type { Diff } from "./diff";
+import { splitSignals } from "./signals";
 
 export interface Readyz {
   version?: string;
@@ -163,14 +164,16 @@ export function render(root: HTMLElement, m: ViewModel): void {
   } else {
     clsPanel.append(el("p", { class: "muted" }, "No classification in response."));
   }
-  const sig = Object.entries(info.signals ?? {});
+  // A chip is an on or off signal, so only a boolean gets one. Any other value
+  // that is not null (the local declared_bot_name, for one) is a row below.
+  const sig = splitSignals(info.signals);
   const sigBox = el("div", { class: "chips", id: "signals" });
-  for (const [k, val] of sig) sigBox.append(chip(k, !!val));
+  for (const [k, val] of sig.flags) sigBox.append(chip(k, val));
   clsPanel.append(
     el("h3", {}, "Signals"),
-    sig.length ? sigBox : el("p", { class: "muted" }, "none"),
+    sig.flags.length ? sigBox : el("p", { class: "muted" }, "none"),
   );
-  const extra: [string, string][] = [];
+  const extra: [string, string][] = [...sig.values];
   if (info.ip_address) extra.push(["ip", info.ip_address.ip_address]);
   if (info.country) extra.push(["country", `${info.country.iso_code} ${info.country.name}`]);
   if (info.uniqueness) extra.push(["uniqueness", JSON.stringify(info.uniqueness)]);

@@ -5,27 +5,66 @@
     <title>stock client</title>
   </head>
   <body>
-    <!-- e2e fixture: the unmodified upstream client from jsDelivr, pointed at the nazr API. -->
-    <script src="https://cdn.jsdelivr.net/npm/@thumbmarkjs/thumbmarkjs@1.12.0/dist/thumbmark.umd.js"></script>
+    <!--
+      e2e fixture: the unmodified upstream client from jsDelivr, pointed at the nazr API.
+      ?v= picks the version. Only the versions in the table below load: the query string
+      cannot name any other script. Each integrity value is the SHA-384 of
+      dist/thumbmark.umd.js in the npm tarball of that version, so a changed CDN file
+      fails the load.
+    -->
     <script>
+      const STOCK = {
+        "1.12.0": {
+          src: "https://cdn.jsdelivr.net/npm/@thumbmarkjs/thumbmarkjs@1.12.0/dist/thumbmark.umd.js",
+          integrity: "sha384-aHYVL5I+YZfDdzyp6EIxeCZt9hOF71czkM7DS5u2CvanDXdcaBZK3O2yJ6oECmN/",
+        },
+        "1.14.0": {
+          src: "https://cdn.jsdelivr.net/npm/@thumbmarkjs/thumbmarkjs@1.14.0/dist/thumbmark.umd.js",
+          integrity: "sha384-doMWI8+z49cd+OeHdlvrd3VDSc7+q4qgPmEAnPAWxCLVnOXKxlU/6BdxJisOazr3",
+        },
+      };
       const q = new URLSearchParams(location.search);
+      const version = q.get("v");
       window.__stockDone = false;
-      new ThumbmarkJS.Thumbmark({
-        api_key: q.get("key"),
-        // origin only: the stock client appends /thumbmark when the pathname is "/"
-        api_endpoint: q.get("endpoint"),
-        logging: false,
-      })
-        .get()
-        .then((r) => {
-          window.__stockResult = r;
+      window.__stockVersion = version;
+
+      function fail(message) {
+        window.__stockError = message;
+        window.__stockDone = true;
+      }
+
+      function start() {
+        new ThumbmarkJS.Thumbmark({
+          api_key: q.get("key"),
+          // origin only: the stock client appends /thumbmark when the pathname is "/"
+          api_endpoint: q.get("endpoint"),
+          // off for every version: the stock client's sampled log goes to upstream's hosted endpoint
+          logging: false,
         })
-        .catch((e) => {
-          window.__stockError = String(e);
-        })
-        .finally(() => {
-          window.__stockDone = true;
-        });
+          .get()
+          .then((r) => {
+            window.__stockResult = r;
+          })
+          .catch((e) => {
+            window.__stockError = String(e);
+          })
+          .finally(() => {
+            window.__stockDone = true;
+          });
+      }
+
+      const entry = Object.hasOwn(STOCK, version ?? "") ? STOCK[version] : null;
+      if (!entry) {
+        fail(`unsupported stock client version: ${version}`);
+      } else {
+        const script = document.createElement("script");
+        script.src = entry.src;
+        script.integrity = entry.integrity;
+        script.crossOrigin = "anonymous";
+        script.onload = start;
+        script.onerror = () => fail(`the stock client ${version} did not load`);
+        document.body.appendChild(script);
+      }
     </script>
   </body>
 </html>
