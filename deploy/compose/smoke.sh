@@ -134,7 +134,7 @@ check_admin() {
 }
 
 check_api() {
-  local pass="$1" key secret created r1 r2 id1 id2 m logs
+  local pass="$1" key secret created r1 r2 id1 id2 m logs rid
   wait_ready || fail "[$pass] /readyz did not return 200 within 90s"
   ok "[$pass] /readyz 200"
 
@@ -176,6 +176,13 @@ check_api() {
     fail "[$pass] 'permission denied' found in API logs"
   fi
   ok "[$pass] no 'permission denied' in API logs"
+  if [ "$pass" = base ]; then
+    # The request log is on by default: the first /thumbmark has one line, found by its request id.
+    rid=$(echo "$r1" | jq -r '.requestId')
+    grep -qE "\"msg\":\"access\",\"request_id\":\"$rid\",\"route\":\"thumbmark\".*\"status\":200" <<<"$logs" ||
+      fail "[$pass] no access line for the /thumbmark request $rid in the API logs"
+    ok "[$pass] the API log has the access line of the /thumbmark request"
+  fi
 }
 
 # Set for the API only in the redis pass; the base pass sends it to routes that must be off.

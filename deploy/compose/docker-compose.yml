@@ -88,6 +88,15 @@ services:
         condition: service_healthy
         required: false
     restart: unless-stopped
+    # The API writes one log line per request (NAZR_ACCESS_LOG), and Docker's
+    # json-file driver keeps everything unless it is given a limit. This keeps
+    # at most five files of 20 MB. A logging driver set for the whole daemon
+    # that is not json-file or local needs these options changed or removed.
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
 
 volumes:
   certs:
