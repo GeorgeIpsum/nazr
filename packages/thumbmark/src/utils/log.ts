@@ -9,6 +9,8 @@ import { getVersion } from "./version";
 /**
  * Logs thumbmark data to remote logging endpoint (only once per session)
  * You can disable this by setting options.logging to false.
+ * Options are sent without credentials or customer metadata (api_key, metadata),
+ * and without nazr's canvas_probe and nonce.
  * @internal
  */
 export async function logThumbmarkData(
@@ -21,16 +23,24 @@ export async function logThumbmarkData(
 
     sessionStorage.setItem("_tmjs_l", "1");
 
-    // Never send the API key to the log endpoint, nor the canvas probe's draw
-    // callback and dimensions (mirrors api.ts).
-    const { api_key: _omitApiKey, canvas_probe: _omitCanvasProbe, ...optionsForBody } = options;
+    // Never send the API key or the integrator's metadata to the log endpoint
+    // (as upstream), nor the canvas probe's draw callback and dimensions
+    // (mirrors api.ts), nor the nonce: a per-page correlation value the log
+    // has no use for.
+    const {
+        api_key: _omitApiKey,
+        metadata: _omitMetadata,
+        canvas_probe: _omitCanvasProbe,
+        nonce: _omitNonce,
+        ...loggableOptions
+    } = options;
 
     const payload = {
         thumbmark: thisHash,
         components: thumbmarkData,
         experimental: null,
         version: getVersion(),
-        options: optionsForBody,
+        options: loggableOptions,
         path: window?.location?.pathname,
         ...(errors.length > 0 && { errors }),
     };

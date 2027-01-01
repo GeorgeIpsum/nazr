@@ -1,0 +1,20 @@
+# Names that "pnpm --filter @nazr/thumbmark upstream:diff" leaves out of its
+# diff of upstream's src/ against this fork's src/. One name per line: a file
+# or directory name, matched at any depth, as diff --exclude does it. The
+# reason follows each name. This file is the record of what the fork adds to
+# upstream and what it refuses from upstream.
+#
+# Added by nazr. Upstream has no such file.
+webgpu                # component directory
+clienthints           # component directory
+clientrects           # component directory
+mediaqueries          # component directory
+privacy               # component directory
+endpoints.ts          # resolves <api_endpoint>/thumbmark, /log and /beacon
+endpoints.test.ts     # its test
+#
+# Refused from upstream. The fork has no such file.
+observations.ts       # environment observations (from v1.13.0): the nazr server reads none of them, and one probe changes the host page's DOM
+observations.test.ts  # their tests, in src/utils and src/functions
+experimental.ts       # experimental payload fetched from upstream's host (removed at the v1.12.0 import)
+experimental.test.ts  # its test

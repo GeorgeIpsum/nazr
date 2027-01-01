@@ -8,11 +8,24 @@ import {
 } from "./functions/legacy_functions";
 import { optionsInterface, setOption, stabilizationExclusionRules } from "./options";
 import { Thumbmark } from "./thumbmark";
+import {
+    classifyUserAgent,
+    DeclaredBot,
+    DeclaredBotKind,
+    DeclaredBotSignals,
+    declaredBotSignals,
+} from "./utils/declaredBot";
 import { hash } from "./utils/hash";
 import { stableStringify } from "./utils/stableStringify";
 import { getVersion } from "./utils/version";
 
 export {
+    // Self-declared bot in a user agent (same result in the browser and on a server)
+    classifyUserAgent,
+    DeclaredBot,
+    DeclaredBotKind,
+    DeclaredBotSignals,
+    declaredBotSignals,
     // Filtering functions for server-side use
     filterThumbmarkData,
     getFingerprint,

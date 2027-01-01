@@ -24,6 +24,7 @@ import { stableStringify } from "../utils/stableStringify";
 import { getVersion } from "../utils/version";
 import { ApiError, getApiPromise, type infoInterface } from "./api";
 import { filterThumbmarkData, getExcludeList } from "./filterComponents";
+import { buildLocalSignals } from "./signals";
 
 /**
  * Final thumbmark response structure
@@ -158,7 +159,12 @@ export async function getThumbmark(
         const filterMs = performance.now() - filterStart;
 
         const components = { ...clientComponentsResult, ...apiComponents };
-        const info: infoInterface = apiResult?.info || { uniqueness: { score: "api only" } };
+        // Without an API response, signals that need only browser data are built locally with the
+        // same functions the API uses. With one, the API's info is authoritative and used as is.
+        const info: infoInterface = apiResult?.info || {
+            uniqueness: { score: "api only" },
+            signals: buildLocalSignals(clientComponentsResult),
+        };
 
         // Use API thumbmark if available to ensure API/client sync, otherwise calculate locally
         let thumbmark: string;

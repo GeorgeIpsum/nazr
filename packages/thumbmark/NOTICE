@@ -15,7 +15,7 @@ a whole is distributed under the GNU General Public License, version 3.
 ----------------------------
 
   Upstream:  https://github.com/thumbmarkjs/thumbmarkjs
-  Tag:       the one named in the file UPSTREAM (v1.12.0)
+  Tag:       the one named in the file UPSTREAM (v1.14.0)
   Licence:   MIT, Copyright (c) 2024 Ilkka
   Text:      LICENSE.upstream (the same text as the LICENSE file at that
              upstream tag)
@@ -71,6 +71,11 @@ a whole is distributed under the GNU General Public License, version 3.
       src/utils/log.ts
 
   - the removal of upstream's src/utils/experimental.ts.
+
+  Upstream's src/utils/observations.ts (in upstream from v1.13.0) is not
+  included: the fork was never given that file, and the lines that use it
+  in the upstream files listed above are left out. The file UPSTREAM.exclude
+  in the nazr repository names what the fork adds and what it refuses.
 
   The git history of the nazr repository, from the commit that imported the
   upstream tag onwards, is the exact record of these changes. The command

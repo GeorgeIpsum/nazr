@@ -1,6 +1,7 @@
 import type { componentInterface } from "../factory";
 import { type OptionsAfterDefaults, optionsInterface } from "../options";
 import { getApiResponseExpiry, getCache, setCache } from "../utils/cache";
+import type { DeclaredBotKind } from "../utils/declaredBot";
 import { resolveApiEndpoint } from "../utils/endpoints";
 import { hash } from "../utils/hash";
 import { stableStringify } from "../utils/stableStringify";
@@ -46,10 +47,26 @@ export interface infoInterface {
         firstSeen: string;
         lastSeen: string;
     };
+    /**
+     * Evidence about this request. Keys are added over time, so tolerate unknown ones.
+     * `null` means "could not be determined", never "no": compare with `=== true` / `=== false`.
+     * `declared_*` keys are what the visitor's software says about itself: a claim, not proof.
+     */
     signals?: {
-        [name: string]: boolean | undefined;
-        timezone_country_mismatch?: boolean;
+        /** null when the server cannot determine it. API only. */
+        timezone_country_mismatch?: boolean | null;
+        /** nazr: the user agent's browser family disagrees with the TLS fingerprint. API only. */
         ua_tls_mismatch?: boolean;
+        /**
+         * The visitor's software declares itself a bot. Computed locally when no API is used;
+         * the API sees more of the request, so its value can be `true` where a local check is not.
+         * See `DeclaredBotSignals`.
+         */
+        declared_bot?: boolean | null;
+        declared_bot_name?: string | null;
+        declared_bot_operator?: string | null;
+        declared_bot_kind?: DeclaredBotKind | null;
+        [key: string]: unknown;
     };
     timed_out?: boolean; // added for timeout handling
 }
@@ -159,6 +176,25 @@ async function callApiWithRetry(
 }
 
 /**
+ * The result getApiPromise would return without making a request, if any:
+ * the in-memory result, a valid localStorage entry, or an in-flight request.
+ * Only applies while caching is enabled.
+ */
+function getServedFromCache(options: OptionsAfterDefaults): Promise<apiResponse> | undefined {
+    if (!options.cache_api_call) return;
+    if (apiPromiseResult) return Promise.resolve(apiPromiseResult);
+    const cached = getCachedApiResponse(options);
+    if (cached) return Promise.resolve(cached);
+    // A request already in flight is shared to prevent duplicate calls. Kept
+    // inside the cache_api_call check to avoid holding onto promises when caching is disabled.
+    return currentApiPromise ?? undefined;
+}
+
+/** True when getApiPromise would be served without a new request. */
+export const isApiServedFromCache = (options: OptionsAfterDefaults): boolean =>
+    !!getServedFromCache(options);
+
+/**
  * Calls the Thumbmark API with the given components, using caching and deduplication.
  * Returns a promise for the API response or null on error.
  */
@@ -167,25 +203,9 @@ export const getApiPromise = (
     components: componentInterface,
     canvasProbe?: string,
 ): Promise<apiResponse | null> => {
-    // 1. If a result is already cached and caching is enabled, return it.
-    if (options.cache_api_call) {
-        // Check the in-memory cache
-        if (apiPromiseResult) {
-            return Promise.resolve(apiPromiseResult);
-        }
-
-        // Check the localStorage cache
-        const cached = getCachedApiResponse(options);
-        if (cached) {
-            return Promise.resolve(cached);
-        }
-
-        // 2. If a request is already in flight, return that promise to prevent duplicate calls.
-        // Moved inside the cache_api_call check to avoid holding onto promises when caching is disabled.
-        if (currentApiPromise) {
-            return currentApiPromise;
-        }
-    }
+    // 1. Serve from the in-memory cache, localStorage cache or an in-flight request.
+    const served = getServedFromCache(options);
+    if (served) return served;
 
     // 3. Otherwise, initiate a new API call with timeout.
     const endpoint = resolveApiEndpoint(options);
