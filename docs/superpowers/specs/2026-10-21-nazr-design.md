@@ -3,6 +3,8 @@
 Date: 2026-10-21
 Status: implemented (first released in v0.1.0). Where the implementation differs from this document, it is the source of truth: see [Deviations from the design spec](../../protocol.md#deviations-from-the-design-spec).
 
+> **Note, 2026-12-31.** The client fork's base moved from ThumbmarkJS v1.12.0 to v1.14.0. Where this document says the fork is based on v1.12.0, or that the stock client under test is 1.12.0, read it with [2026-12-31-thumbmarkjs-upstream-sync-design.md](2026-12-31-thumbmarkjs-upstream-sync-design.md), which describes the sync and what it took and refused. The body below is left as written.
+
 > **Amendment, 2026-12-25.** JA4H and JA4T are FoxIO-licensed methods. In nazr they are behind a build-time feature flag and are not part of the public build without a usage or licensing agreement with FoxIO. The passages below are to be read with that. The decision and the removal are described in [2026-12-25-ja4plus-architecture-design.md](2026-12-25-ja4plus-architecture-design.md).
 >
 > - JA4T: section 2 and section 18, where it is a non-goal and deferred.

@@ -92,19 +92,19 @@ not found, nothing is asserted about them.
 2.1 ThumbmarkJS (packages/thumbmark)
 
   packages/thumbmark is a fork of ThumbmarkJS. The upstream tag the fork was
-  synced from is recorded in packages/thumbmark/UPSTREAM (v1.12.0).
+  synced from is recorded in packages/thumbmark/UPSTREAM (v1.14.0).
 
   Upstream:  https://github.com/thumbmarkjs/thumbmarkjs
   Licence:   MIT, Copyright (c) 2024 Ilkka
   Text:      packages/thumbmark/LICENSE.upstream (the same text as the LICENSE
-             file at the upstream tag v1.12.0)
+             file at the upstream tag v1.14.0)
 
   README.md and packages/thumbmark/README.md state that upstream-derived code
   remains under the MIT licence and that the fork's own additions are under
   GPL-3.0.
 
   Two files that the fork carries from upstream name their own origin. Both
-  headers are also in the upstream files at v1.12.0:
+  headers are also in the upstream files at v1.14.0:
 
   - packages/thumbmark/src/utils/hash.ts says: "This code is taken from
     https://github.com/LinusU/murmur-128/blob/master/index.js". murmur-128

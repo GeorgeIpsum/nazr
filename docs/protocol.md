@@ -1,6 +1,6 @@
 # Wire protocol
 
-The nazr API is wire-compatible with the stock ThumbmarkJS client (v1.12.0) and with the fork in [`packages/thumbmark`](../packages/thumbmark/README.md). This document describes every public route. Signals and scoring are in [signals.md](signals.md); environment variables are in [configuration.md](configuration.md).
+The nazr API is wire-compatible with the stock ThumbmarkJS client (tested with v1.12.0 and v1.14.0) and with the fork in [`packages/thumbmark`](../packages/thumbmark/README.md). This document describes every public route. Signals and scoring are in [signals.md](signals.md); environment variables are in [configuration.md](configuration.md).
 
 All error responses share one shape:
 
@@ -74,6 +74,8 @@ Request body (see [`apps/api/testdata/requests/stock-client-body.json`](../apps/
 `canvas_probe` is an optional top-level field, a sibling of `clientHash` and `path`, never inside `components`. It is a hex string of up to 64 bytes: the hash of the consumer's canvas-probe routine (see the [client README](../packages/thumbmark/README.md#canvas-probe)). It is never part of the thumbmark, and a malformed value is silently ignored (the request is not rejected with a 400). See [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report).
 
 `nonce` is an optional top-level string of 1 to 64 printable ASCII characters that ties this call to a widget report from the same visit (see [Widget](#widget)). It is stored on the event, never enters `components` or the thumbmark, and is not echoed in the response. An invalid value is treated as absent.
+
+Stock clients from v1.13.0 also send `observations`, a top-level object of raw environment probes (see [`stock-client-body-1.14.0.json`](../apps/api/testdata/requests/stock-client-body-1.14.0.json)). nazr ignores it: it is not validated, not stored, not logged and not returned, and it does not enter the thumbmark, so one browser gets the same thumbmark through v1.12.0 and v1.14.0. It counts toward `NAZR_BODY_LIMIT` like the rest of the body. The browser still collects the probes, and one of them adds advertising-named elements to the page to detect a content blocker. The fork does not collect or send observations.
 
 ### Example
 
@@ -577,7 +579,9 @@ const tm = new Thumbmark({
 const result = await tm.get();
 ```
 
-`api_endpoint` must be origin-only for the stock client: a path is used verbatim as the thumbmark URL. Keep `logging: false` so the client does not post debug logs.
+`api_endpoint` must be origin-only for the stock client: a path is used verbatim as the thumbmark URL. Keep `logging: false` so the client does not post debug logs. The stock client's sampled log goes to upstream's hosted endpoint whatever `api_endpoint` says, and `logging` is on by default there. At v1.12.0 that log carries the whole options object, which includes the `api_key`: a nazr key, when the client is pointed at nazr. From v1.13.0 it leaves out `api_key` and `metadata` and adds `observations`.
+
+With an API response the stock client from v1.14.0 and the fork use the server's `info` as it is. nazr does not send the `declared_bot*` keys those clients compute locally when there is no API response, so a host that wants that answer calls `classifyUserAgent(navigator.userAgent)` itself.
 
 Fork (`@nazr/thumbmark`, see its [README](../packages/thumbmark/README.md)):
 

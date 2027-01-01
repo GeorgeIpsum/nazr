@@ -50,7 +50,15 @@ CI re-runs the generator and fails if `apps/api/testdata/fixtures` differs.
 pnpm --filter @nazr/thumbmark upstream:diff [tag]
 ```
 
-It clones the tag, normalises it with this repo's Biome config so the diff is not formatting noise, and prints a unified diff. It is an inspection tool; apply changes by hand and update `UPSTREAM`.
+It clones the tag, normalises it with this repo's Biome config so the diff is not formatting noise, and prints a unified diff. It leaves out the names in `packages/thumbmark/UPSTREAM.exclude`, the record of what the fork adds and what it refuses from upstream. It is an inspection tool.
+
+To see what changed in upstream between the synced tag and a newer one, and to prepare the two source trees a sync merges from:
+
+```bash
+pnpm --filter @nazr/thumbmark upstream:range [old-tag] <new-tag>
+```
+
+Neither script runs anything from the upstream clone. A sync follows the written procedure in section 12 of the [upstream sync design](docs/superpowers/specs/2026-12-31-thumbmarkjs-upstream-sync-design.md): classify every upstream commit, merge with `git merge-file`, remove refused changes that merged without a conflict (`scripts/upstream-refusals.test.ts` guards the current ones), regenerate the fixtures, then update `UPSTREAM`, both `NOTICE` files and the package README. A pull request whose fixture diff changes an existing `hash` or `filtered` value says so in its title.
 
 ## Dependencies and supply chain
 

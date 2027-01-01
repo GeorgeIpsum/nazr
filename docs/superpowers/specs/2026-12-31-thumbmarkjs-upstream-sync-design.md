@@ -1,7 +1,7 @@
 # Upstream sync: porting ThumbmarkJS changes after v1.12.0 into the fork
 
 Date: 2026-12-31
-Status: draft for owner review. Nothing in this document is decided by the owner. Section 16.1 lists the author's calls, which the owner may overturn. Section 16.2 lists the open decisions, each with a recommended baseline so that planning does not wait.
+Status: approved by the owner on 2026-12-31, every open decision settled at the recommended baseline. Section 16.1 lists the author's calls, which the owner accepted. Section 16.2 lists the decisions the owner made, each with its ruling. Built by the plan [2026-12-31-thumbmarkjs-upstream-sync.md](../plans/2026-12-31-thumbmarkjs-upstream-sync.md); section 19 says where the build differs from the text as first written and what it settled.
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md) (section 12, the client fork)
 
 Every statement about upstream ThumbmarkJS, npm or jsDelivr in this document carries one of three statuses. **Verified** means a primary source was read or a test was run on 2026-12-31, and section 18.1 names it. **Inferred** means the statement follows from verified facts or from nazr's code and nothing was run to show it. **Unverified** means it was not checked, and section 18.3 names the test that settles it. Statements about nazr's own code were read in the working tree on 2026-12-31: commit `7011808` plus the uncommitted work that was in the tree that day. Each carries a file path.
@@ -154,7 +154,7 @@ The end state by file, which is what the sync works from: `src/utils/observation
 
 ### 7.1 Target
 
-The design is written against **v1.14.0** (open decision 1). `v1.13.1` has the same sources as `v1.13.0`, so the only other meaningful target is `v1.13.0`, which would take log redaction and leave declared bots for later.
+The target is **v1.14.0** (decision 1). `v1.13.1` has the same sources as `v1.13.0`, so the only other meaningful target is `v1.13.0`, which would take log redaction and leave declared bots for later.
 
 ### 7.2 Dispositions
 
@@ -162,10 +162,10 @@ The design is written against **v1.14.0** (open decision 1). `v1.13.1` has the s
 |---|---|---|---|
 | Open, nullable `info.signals` type | 2, 14, 16 | **Take**, merged with the fork's keys (section 7.3). | A type only. It lets the fork's types describe what a stock-compatible API may return. |
 | Log redaction: no `metadata` in the log | 6 | **Take.** | `metadata` is the integrator's own data. The fork posts the log to the operator's nazr, where `NAZR_LOG_RETENTION` stores it. |
-| `classifyUserAgent`, `declaredBotSignals`, `buildLocalSignals`, local `info.signals` | 13 to 16 | **Take** (open decision 4 covers the server side). | No request is made and nothing is sent. The export gives a host the same answer in the browser and in Node. |
-| Observations: collection, the request field, the log field, the `ObservationsInterface` export | 3, 4, 5, 8, 9, 11 | **Refuse in this sync** (open decision 3). | The nazr server reads none of it (section 5.4), so the fork would collect data with no consumer. nazr already reads `navigator.webdriver` from the fork's `privacy` component (`thumbmark.go`, line 463). One probe changes the host page's DOM to detect a content blocker, which `docs/signals.md` does not describe. Using the observations for classification is a feature that needs its own spec. |
+| `classifyUserAgent`, `declaredBotSignals`, `buildLocalSignals`, local `info.signals` | 13 to 16 | **Take** (decision 4 covers the server side: it returns none of the keys). | No request is made and nothing is sent. The export gives a host the same answer in the browser and in Node. |
+| Observations: collection, the request field, the log field, the `ObservationsInterface` export | 3, 4, 5, 8, 9, 11 | **Refuse in this sync** (decision 3). | The nazr server reads none of it (section 5.4), so the fork would collect data with no consumer. nazr already reads `navigator.webdriver` from the fork's `privacy` component (`thumbmark.go`, line 463). One probe changes the host page's DOM to detect a content blocker, which `docs/signals.md` does not describe. Using the observations for classification is a feature that needs its own spec. |
 | `getServedFromCache`, `isApiServedFromCache` | 3, 9 | **Take.** | A refactor of the cache check inside `getApiPromise` with the same order of checks. Taking it keeps `api.ts` close to upstream. `isApiServedFromCache` has no caller in the fork while observations are refused, and the package entry does not export it. |
-| Doc comments in `options.ts` | 3, 5, 11 | **Take** the comment on `exclude`. **Refuse** the two sentences that mention observations. | They would describe a feature the fork does not have. |
+| Doc comments in `options.ts` | 3, 5, 11 | **Take** the comment on `exclude` and the first sentence of the comments on `include` and `stabilize`. **Refuse** the two sentences that mention observations. | They would describe a feature the fork does not have. |
 | Jest configuration: the `transform` form | 19 | **Take.** | The `globals` form is the deprecated one. |
 | `jest-environment-jsdom ^30` | 19 | **Take, in its own commit**, if the fork's DOM tests pass unchanged; otherwise leave it at `^29.7.0` (section 18.3). | The fork runs Jest 30 with the jsdom environment of Jest 29. |
 | `@rollup/plugin-commonjs ^29`, `ts-jest ^29.4.15`, `overrides`, upstream version bumps, `package-lock.json` | 7, 12, 17, 18, 19 | **Refuse.** | Dependency versions in this repository move through Dependabot and `pnpm audit` (`.github/dependabot.yml`, `CONTRIBUTING.md`). The fork has its own version and uses pnpm. |
@@ -183,12 +183,13 @@ Paths without a prefix are under `packages/thumbmark/`.
 | `src/functions/api.ts` | The `signals` type becomes upstream's block (nullable `timezone_country_mismatch`, the four `declared_bot*` keys, `[key: string]: unknown`) plus the fork's `ua_tls_mismatch?: boolean`. The fork's `[name: string]: boolean \| undefined` index signature goes: it cannot hold the string-valued keys. `getServedFromCache` and `isApiServedFromCache` are added. `getApiPromise` keeps the fork's signature `(options, components, canvasProbe?)`; upstream's third parameter `observations` and the line that sets `requestBody.observations` are not added. | No | No |
 | `src/functions/index.ts` | The default `info` becomes `{ uniqueness: { score: "api only" }, signals: buildLocalSignals(clientComponentsResult) }`. The lines that start and pass observations are not added. | No | No. The result object gains `info.signals` when the API gave no `info`. |
 | `src/index.ts` | Exports `classifyUserAgent`, `declaredBotSignals`, `DeclaredBot`, `DeclaredBotKind`, `DeclaredBotSignals`. Keeps `hash`. Does not export `ObservationsInterface`. | No | No |
-| `src/utils/log.ts` | `metadata` joins `api_key` and `canvas_probe` in the destructuring that builds the logged options. The fork's signature, endpoint and `experimental: null` stay. Whether `nonce` joins them is open decision 6. | No | Yes, `/log` only: `options.metadata` is no longer sent. The server stores the body opaquely, so nothing parses the field. |
+| `src/utils/log.ts` | `metadata` and `nonce` join `api_key` and `canvas_probe` in the destructuring that builds the logged options (`nonce` by decision 6). The fork's signature, endpoint and `experimental: null` stay. | No | Yes, `/log` only: `options.metadata` and `options.nonce` are no longer sent. The server stores the body opaquely, so nothing parses either field. |
 | `src/utils/log.test.ts` | Gains upstream's redaction test, adapted to the fork's endpoint. | No | No |
 | `src/functions/functions.test.ts` | Gains upstream's local-signals tests. | No | No |
-| `src/options.ts` | One doc comment. | No | No |
-| `jest.config.js`, `package.json` | The `transform` form; `jest-environment-jsdom ^30.5.2` in its own commit. `files` needs no change (section 5.1). The version is open decision 11. | No | No |
-| `apps/demo/src/render.ts` | A chip is drawn only for a boolean value of `info.signals`. Any other value that is not `null` goes into the key and value list below. Without this, a failed API call would show `declared_bot_name` as a switched-off signal. | No | No |
+| `src/functions/apiCache.test.ts`, `src/functions/signalsType.test.ts` | New, nazr's. The first holds the order of the cache check that `getServedFromCache` must keep; upstream's tests of that refactor are in a refused file. The second stops compiling when a named key leaves the `signals` type. | No | No |
+| `src/options.ts` | Three doc comments, on `exclude`, `include` and `stabilize`, the last two without their sentence about observations. | No | No |
+| `jest.config.js`, `package.json` | The `transform` form; `jest-environment-jsdom ^30.5.2` in its own commit, with `pnpm-lock.yaml`. `files` needs no change (section 5.1). The version is `0.1.1` (decision 11). A script entry `upstream:range` (section 12.2). | No | No |
+| `apps/demo/src/render.ts`, `apps/demo/src/signals.ts` (new) | A chip is drawn only for a boolean value of `info.signals`. Any other value that is not `null` goes into the key and value list below. Without this, a failed API call would show `declared_bot_name` as a switched-off signal. The split is a function of its own, `splitSignals`, because the demo's unit tests have no DOM. | No | No |
 | `UPSTREAM` | `v1.14.0`. | No | No |
 | `NOTICE` (the package's) | The tag in section 1. Its list of changed upstream files already has every file this sync changes, and the two new files are unmodified upstream files, which the notice covers without naming them. The line about the removal of `src/utils/experimental.ts` gains `src/utils/observations.ts`, which is not included. | No | No |
 | `NOTICE` (the repository's) | The tag in section 2.1, three places. | No | No |
@@ -215,7 +216,7 @@ The hard part is not the conflicts. **Refused hunks merge without a conflict.** 
 So the merge has a guard that does not depend on the builder's reading:
 
 - After the merge, `grep -rni observations packages/thumbmark/src` prints nothing. It prints nothing today, so any match is a refused hunk.
-- A Jest test asserts that the request body built by `getApiPromise` and the payload built by `logThumbmarkData` have no `observations` key.
+- A Jest test asserts that the request body built by `getApiPromise` and the payload built by `logThumbmarkData` have no `observations` key. It is `packages/thumbmark/scripts/upstream-refusals.test.ts`, under `scripts/` and not `src/`: a test under `src/` would itself match the `grep` above. The same file runs that search as a test.
 - `pnpm --filter @nazr/thumbmark lint` reports the unused imports a half-removed hunk leaves behind.
 
 ### 7.5 The Go mirror and the fixtures
@@ -229,15 +230,15 @@ So the merge has a guard that does not depend on the builder's reading:
 No production code changes in the baseline. One test and one fixture are added so that the compatibility claim of section 9 is held by the Go suite and not only by a browser run:
 
 - `apps/api/testdata/requests/stock-client-body-1.14.0.json`: the existing `stock-client-body.json` with `"version": "1.14.0"` and an `observations` object carrying every key of section 6.1.
-- A test beside the ones that use `stockBody` (`apps/api/internal/server/helpers_test.go`): the 1.14.0 body gets `200`; its thumbmark equals the thumbmark of the 1.12.0 body sent with the same connection settings; the response has no `observations`; and with `NAZR_STORE_COMPONENTS` on, the stored event's `components` has no `observations` key.
+- A test in a new file, `apps/api/internal/server/stock_client_versions_test.go`, which uses `stockBody` from `helpers_test.go`: the 1.14.0 body gets `200`; its thumbmark equals the thumbmark of the 1.12.0 body sent with the same connection settings; the response has no `observations`; and with `NAZR_STORE_COMPONENTS` on, the stored event's `components` has no `observations` key.
 
 `observations` stays an ignored key. It is not validated, so a malformed value inside valid JSON does not produce a `400`. It counts toward `NAZR_BODY_LIMIT` like the rest of the body.
 
 ### 7.7 The stock-client test
 
-Baseline (open decision 5): the test covers **both** 1.12.0 and 1.14.0.
+By decision 5 the test covers **both** 1.12.0 and 1.14.0.
 
-- `apps/demo/public/e2e/stock-client.html` takes a `v` query parameter. The page accepts exactly `1.12.0` and `1.14.0` and builds the jsDelivr URL from a table; any other value sets `__stockError`. The script is added with `document.createElement("script")` in place of the static tag. If open decision 9 is yes, the table also holds each version's `integrity` value and the script gets `crossOrigin = "anonymous"`.
+- `apps/demo/public/e2e/stock-client.html` takes a `v` query parameter. The page accepts exactly `1.12.0` and `1.14.0` and builds the jsDelivr URL from a table; any other value sets `__stockError`. The script is added with `document.createElement("script")` in place of the static tag. By decision 9 the table also holds each version's `integrity` value and the script gets `crossOrigin = "anonymous"`. A fourth test asserts that a `v` outside the table loads nothing from another origin.
 - `apps/demo/e2e/stock-client.spec.ts` runs its test once per version. For 1.14.0 it also asserts that the posted body has `observations.v === 1`, which proves the tolerated field was really sent. The existing assertion that no request goes to `thumbmarkjs.com` stays for both versions.
 - One more test loads 1.12.0 and then 1.14.0 in the same browser context with the same key. It waits for each load's own `POST /thumbmark` and its `200`, so a cached answer cannot stand in for a request, and asserts equal `thumbmark`. This is the direct proof that the upstream range has no hash break. It also asserts equal `visitorId`, which shows the two versions share the storage key. It runs on all three browsers.
 - The second test of `apps/demo/e2e/hash-agreement-proxied.spec.ts` runs for both versions as well.
@@ -255,7 +256,7 @@ Baseline (open decision 5): the test covers **both** 1.12.0 and 1.14.0.
 
 Steps 1 and 2 can be merged on their own. Commits follow the repository's convention, with the scopes `api`, `demo`, `thumbmark` and `docs`.
 
-## 8. Optional: `declared_bot*` from the nazr server (open decision 4, not in the baseline)
+## 8. Not built: `declared_bot*` from the nazr server (decision 4: not in this sync)
 
 Against nazr a caller sees the four keys only when the API call failed, because both clients use the API's `info` as it is and nazr does not send them (section 6.1). So a host cannot rely on them. A host that wants the answer calls `classifyUserAgent(navigator.userAgent)` itself; the README says so. The keys are optional in upstream's type, so their absence breaks nothing. If the owner wants the server to return them, the design is:
 
@@ -286,7 +287,7 @@ This holds only while the Go rule table equals the rule table of every client in
 
 ## 10. When a sync changes the hash
 
-Not exercised by this sync. The owner has not decided this procedure; open decision 2 asks for it. The baseline is below.
+Not exercised by this sync. By decision 2 the procedure below is the one a later sync follows.
 
 ### 10.1 Kinds of break
 
@@ -309,27 +310,27 @@ Not exercised by this sync. The owner has not decided this procedure; open decis
 
 While old and new tasks run together, the same browser gets the old thumbmark from one and the new thumbmark from the other. A browser with a stored id keeps its visitor and collects both hashes. A browser without one is matched to its old visitor by an old task and to a new visitor by a new task, so it alternates between two visitors until the old tasks are gone. No row is wrong afterwards; the cost is the extra visitor that section 10.2 already counts. The release note says to finish the rollout without pausing between tasks. Nothing recomputes a stored hash, so siteverify and the beacon are not affected by the mix.
 
-### 10.4 Versioning and announcement (baseline)
+### 10.4 Versioning and announcement
 
 1. **Batch.** Hash-changing hunks from one upstream sync, and any nazr-side hash change waiting at the time, land in one release. A sync whose changes are all classes (d), (e) and (f) is not held back for them.
-2. **Version.** A nazr release with a server-side, frame or stringify break is a minor release. The fork's own version follows open decision 11.
+2. **Version.** A nazr release with a server-side, frame or stringify break is a minor release. The fork's own version follows decision 11.
 3. **Announcement.** The release note opens the way the note of `v0.2.0` did, the one release so far that changed every thumbmark (it removed a key from the server's `header` component): "Every thumbmark changes once with this release", or "thumbmarks change for sites that adopt @nazr/thumbmark x.y". It names the kind from section 10.1 and states the consequences of sections 10.2 and 10.3. `docs/operations.md` gains a table "Releases that change the thumbmark" under Upgrade, one row per release, starting with `v0.2.0`.
 4. **No silent break.** A pull request whose fixture diff changes an existing `hash` or `filtered` value in `apps/api/testdata/fixtures/` must say so in its title. The CI job already fails if fixtures are not regenerated; this rule covers the case where they are.
 
-### 10.5 Compatibility option (baseline: none)
+### 10.5 Compatibility option (decision 8: none)
 
 - **An added component** needs no new option. A site keeps its old hash by passing `exclude: ["<new component>"]`, because `exclude` removes a top-level component before hashing on the client and the server hashes what it is sent. The release note gives the exact line. The frame has no such option: its `getThumbmark` call is fixed in the bundle.
 - **A changed component output** gets no compatibility switch. Keeping the old code path means keeping two implementations of a component and testing both on three browsers for as long as any site uses the switch.
 - **A changed rule** gets no versioned preset. A site that needs the old result can express it with `exclude` only when the change added an exclusion; when it removed one, it cannot.
 - **Stringify and hash** changes get no switch.
 
-The alternative for the owner is a named option that freezes output at a tag, for example `compat: "1.12"`, carried in `options` and mirrored in Go. It is a second rule table and a second set of fixtures per frozen tag.
+The alternative the owner declined is a named option that freezes output at a tag, for example `compat: "1.12"`, carried in `options` and mirrored in Go. It is a second rule table and a second set of fixtures per frozen tag.
 
-### 10.6 Optional: recording the client version (open decision 7)
+### 10.6 Not built: recording the client version (decision 7: no, until a sync with a client-side break is planned)
 
 The server cannot tell today which client version sent a request, so it cannot show how far a client-side break has rolled out. If wanted: one migration adds `events.client_version text NULL`, filled from the body's `version` when it matches `^[0-9A-Za-z.+-]{1,32}$` and left null otherwise. It does not enter the hash and is not returned. An old task ignores the column, so a rolling deployment is safe. The fork's `0.x` and the stock client's `1.x` share the field, so a value does not say which client it is.
 
-The baseline needs no migration. `apps/api/migrations` ends at `00007_edge.sql`. The visitor retention spec of the same date takes `00008` and `00009`, and the JA4+ architecture spec writes `00008` for its Phase B, so this migration takes whichever number is free when it is built.
+This sync has no migration. `apps/api/migrations` ended at `00007_edge.sql` when this was written. The visitor retention spec of the same date takes `00008` and `00009`, and the JA4+ architecture spec writes `00008` for its Phase B, so this migration takes whichever number is free when it is built.
 
 ## 11. Security and privacy
 
@@ -357,11 +358,14 @@ The baseline needs no migration. `apps/api/migrations` ends at `00007_edge.sql`.
 8. **Record.** Write the new tag to `UPSTREAM`. Update the tag in both `NOTICE` files and the package notice's file lists. Compare upstream's `LICENSE` at the new tag with `LICENSE.upstream` and replace the file if it differs. Update "Differences from upstream" in the package README, including every refusal. Update the version strings listed in section 13.
 9. **Break or no break.** If any row was class (a), (b) or (c), follow section 10 before release.
 
-### 12.2 Changes to the script (author's call)
+### 12.2 Changes to the script (author's call, accepted)
 
 - `scripts/upstream-diff.sh` reads its exclusions from a new file, `packages/thumbmark/UPSTREAM.exclude`: one name per line, `#` comments allowed, each line followed by the reason. It starts with the seven names the script hard-codes today and gains `observations.ts`, `observations.test.ts`, `experimental.ts` and `experimental.test.ts`, so that the default output shows only real differences in shared files. The file is the written record of what the fork adds and refuses. It is not in `files`, so it is not packed.
-- A second script, `scripts/upstream-range.sh <old> <new>`, performs step 2 and the preparation and check of step 4: it clones without `--depth`, prints the commit list and the diff, builds the two formatted trees, fails if the old tree does not reproduce the fork's unchanged files, and prints the directory that holds the trees. It is exposed as `pnpm --filter @nazr/thumbmark upstream:range`. It runs nothing from the clone.
+- A second script, `scripts/upstream-range.sh [<old>] <new>`, performs step 2 and the preparation and check of step 4: it clones without `--depth` and without a checkout, prints the commit list, every merge commit whose combined diff is not empty and the diff, builds the two formatted trees, fails if the old tree does not reproduce the fork's unchanged files, and prints the directory that holds the trees. `<old>` defaults to the tag in `UPSTREAM`. The check runs only when `<old>` is that tag, because the fork reproduces no other tree; with another `<old>` the script says the check was skipped. The check covers the files that are packed: a `*.test.ts` file is not compared, because the package's `NOTICE` lists only packed files and the fork changed four upstream test files at the import (`api.test.ts`, `options.test.ts`, `collect.test.ts`, `log.test.ts`). It is exposed as `pnpm --filter @nazr/thumbmark upstream:range`. It runs nothing from the clone.
+- Both scripts source `scripts/upstream-lib.sh`, which reads `UPSTREAM` and `UPSTREAM.exclude` and formats a tree.
+- `scripts/upstream-record.test.ts` (Jest) holds the record together: `UPSTREAM` is one line with one tag; the package `NOTICE`, the package README and section 2.1 of the repository `NOTICE` name that tag; every file the package `NOTICE` lists exists; every name in `UPSTREAM.exclude` has a reason; the shell reads the file as the test does.
 - `upstream-diff.sh` keeps exit code 0 on a non-empty diff. It is an inspection tool.
+- `upstream-range.sh` keeps its temporary directory, because the merge reads the trees. It removes the directory only when it stops before there is anything to keep: the clone failed or upstream has no such tag.
 
 ## 13. Documentation changes
 
@@ -376,7 +380,7 @@ The baseline needs no migration. `apps/api/migrations` ends at `00007_edge.sql`.
 | `CLAUDE.md` | "This is a fork of ThumbmarkJS 1.12.0" becomes the new tag. The lockstep list gains the declared-bot pair only if section 8 is built. |
 | `docs/superpowers/specs/2026-10-21-nazr-design.md` | A dated note under the title that the fork base moved, pointing here. The body is left as written. |
 | `docs/superpowers/plans/*` | No change. Plans are records of what was built. |
-| `apps/demo/e2e/stock-client.spec.ts`, `hash-agreement-proxied.spec.ts` | Test titles name the version under test. |
+| `apps/demo/e2e/stock-client.spec.ts`, `hash-agreement-proxied.spec.ts` | Test titles name the version under test. The page load both specs share is `loadStock` in `apps/demo/e2e/helpers.ts`. |
 | `apps/api/testdata/requests/stock-client-body.json`, `apps/api/internal/server/server_test.go`, `apps/demo/src/state.test.ts` | No change. Their `"1.12.0"` strings are sample values the server does not read. |
 
 The release note for the fork says that `info.signals` is now typed as an open object: TypeScript code that read a key the type does not name, for example `info.signals.webdriver`, got `boolean | undefined` and now gets `unknown`. A comparison with `=== true` still compiles; an assignment to a `boolean` needs a check.
@@ -419,7 +423,7 @@ Root checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
 
 ## 16. Decisions
 
-### 16.1 Made by the author, for the owner to confirm or overturn
+### 16.1 Made by the author, accepted by the owner on 2026-12-31
 
 1. The sync is planned as one change, not one change per upstream release, because the three releases contain no hash change and overlap in the same five files.
 2. The server gets a test and a fixture for the 1.14.0 body and no production code.
@@ -430,21 +434,23 @@ Root checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
 7. The `signals` type takes upstream's `[key: string]: unknown`, which loosens what TypeScript says about nazr's own signal keys (section 13). The alternative is to name nazr's twelve signals in the fork's type, which is a list to keep in step with `classify.go`.
 8. The demo draws a chip only for a boolean signal.
 
-### 16.2 Open, for the owner
+### 16.2 Made by the owner on 2026-12-31
 
-| # | Question | Recommended baseline |
+The owner approved this document on 2026-12-31 and settled every question at the baseline the author recommended. Nothing is open.
+
+| # | Question | Ruling |
 |---|---|---|
-| 1 | Which target tag: `v1.14.0`, or `v1.13.0` first? | `v1.14.0`. It is npm `latest`, and the declared-bot code is the part of the range that costs nothing to take. |
-| 2 | Hash-changing hunks: take each when it appears, or batch them into one announced break? | Batch into one announced release, as section 10.4. Nothing in this range is affected, so the answer is needed only before the next sync that has such a hunk. |
-| 3 | Observations in the fork: refuse, take and discard, or take and use? | Refuse in this sync. If the owner wants `automationGlobals` and the tamper probes as classification inputs, that is a separate spec covering which keys, where they are stored, the retention, and whether `adBaitBlocked` is left out. |
-| 4 | Should the nazr server return `declared_bot*` in `info.signals`? | Not in this sync. Until it does, a caller sees the keys only after a failed API call, and the README tells hosts to call `classifyUserAgent` themselves. Section 8 is ready to plan if the answer is yes. It adds a fourth cross-language mirror and the first non-boolean values in `info.signals`. |
-| 5 | Should the stock-client e2e move to the newer stock version? | Test both 1.12.0 and 1.14.0. The alternative is 1.14.0 only, which drops the proof that an older stock client still works. |
-| 6 | Should the fork's log also omit `nonce` from the logged options? | Yes. It is a per-page correlation value and the log has no use for it. It is a nazr-side change, not an upstream one, and can be left out without affecting the rest. |
-| 7 | Record the client's `version` on events (one migration)? | No, until a sync with a client-side break is planned. |
-| 8 | A compatibility option that freezes client output at an older tag? | None (section 10.5). |
-| 9 | Should the stock-client page pin the CDN files with `integrity` attributes? | Yes, with the values of section 18.1, recomputed by the builder from the npm tarballs. The test already depends on jsDelivr being reachable; this adds that a changed file fails loudly. |
-| 10 | Should a scheduled CI job report when upstream's `latest` moves past `UPSTREAM`? | No job in this change. The procedure of section 12 starts by hand. |
-| 11 | Which version does `@nazr/thumbmark` take, and by what rule? The repository states none, and the package has been `0.1.0` through three nazr releases. | `0.1.1` for this sync. From here on: a minor bump for a release with a client-side hash break, a patch bump otherwise. The rule matters once `NPM_PUBLISH` is on, because a version can be published once. |
+| 1 | Which target tag: `v1.14.0`, or `v1.13.0` first? | **`v1.14.0`.** It is npm `latest`, and the declared-bot code is the part of the range that costs nothing to take. |
+| 2 | Hash-changing hunks: take each when it appears, or batch them into one announced break? | **Batch into one announced release**, as section 10.4. Nothing in this range is affected, so the ruling first applies to the next sync that has such a hunk. |
+| 3 | Observations in the fork: refuse, take and discard, or take and use? | **Refuse in this sync**, with the guard of section 7.4. Using `automationGlobals` and the tamper probes as classification inputs would be a separate spec covering which keys, where they are stored, the retention, and whether `adBaitBlocked` is left out. |
+| 4 | Should the nazr server return `declared_bot*` in `info.signals`? | **No, not in this sync.** A caller sees the keys only after a failed API call, and the README tells hosts to call `classifyUserAgent` themselves. Section 8 is not built. It would add a fourth cross-language mirror and the first non-boolean values in `info.signals`. |
+| 5 | Should the stock-client e2e move to the newer stock version? | **Test both 1.12.0 and 1.14.0**, with the cross-version equality test, on three browsers. |
+| 6 | Should the fork's log also omit `nonce` from the logged options? | **Yes.** It is a per-page correlation value and the log has no use for it. It is a nazr-side change, not an upstream one. |
+| 7 | Record the client's `version` on events (one migration)? | **No**, until a sync with a client-side break is planned. No migration. |
+| 8 | A compatibility option that freezes client output at an older tag? | **None** (section 10.5). |
+| 9 | Should the stock-client page pin the CDN files with `integrity` attributes? | **Yes.** The builder recomputed both values from the npm tarballs on 2026-12-31 and they equal the values of section 18.1. The test already depends on jsDelivr being reachable; this adds that a changed file fails loudly. |
+| 10 | Should a scheduled CI job report when upstream's `latest` moves past `UPSTREAM`? | **No job.** The procedure of section 12 starts by hand. |
+| 11 | Which version does `@nazr/thumbmark` take, and by what rule? The repository states none, and the package has been `0.1.0` through three nazr releases. | **`0.1.1` for this sync.** From here on: a minor bump for a release with a client-side hash break, a patch bump otherwise. The package README states the rule. It matters once `NPM_PUBLISH` is on, because a version can be published once. |
 
 ## 17. Left to the builder
 
@@ -475,7 +481,9 @@ Root checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
 | Go's `(?i)k` matches U+212A and `(?i)s` matches U+017F; JavaScript's `/i` without `u` matches neither. Go's `regexp` rejects `(?!`. | A Go 1.26.0 program and Node 26.15.1 |
 | `v0.2.0` is the nazr release that changed every thumbmark, and its release note opens with that sentence. | `git tag --contains` on the commit that removed the key; `gh release view v0.2.0` |
 
-### 18.2 Inferred
+### 18.2 Inferred when this was written
+
+The build ran the tests that settle the first four. Section 19.2 gives the results.
 
 - **A stock 1.14.0 client works against nazr unchanged.** From `parseThumbmarkBody` ignoring unknown keys and from the unchanged endpoint and response handling upstream. No 1.14.0 client was run against a nazr server for this document. The tests of sections 7.6 and 7.7 settle it, and they are the first two steps of the work for that reason.
 - **Stock 1.12.0 and 1.14.0 give the same thumbmark in one browser.** From identical component, filter, stringify and hash sources. The cross-version test of section 7.7 settles it.
@@ -483,7 +491,9 @@ Root checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
 - **With `logging: false`, stock 1.14.0 makes no request to `thumbmarkjs.com`.** From the source: the log is the only caller of the hosted endpoints besides the API call and the beacon, and the beacon is sent only when the response carries `collect`. The existing assertion in `stock-client.spec.ts` settles it.
 - **`exclude` on a new top-level component restores the previous hash** (section 10.5). From how the server hashes what it is sent; no test in this document ran it.
 
-### 18.3 Unverified
+### 18.3 Unverified when this was written
+
+Section 19.2 gives the result of each test named here that the build ran.
 
 | Statement | Test that settles it |
 |---|---|
@@ -492,3 +502,46 @@ Root checks: `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`.
 | `jest-environment-jsdom ^30` runs the fork's existing DOM tests without change. | The Jest run of section 14. If it does not, the environment stays at `^29.7.0` and only the `transform` form is taken. |
 | Whether upstream's hosted API returns `declared_bot*` and uses observations, as its README and source comments say. | Not needed by this design. nazr does not call the hosted API. |
 | Whether the `0.0.0-beta.*` npm builds carried the `client_declared_bot*` names. | Not needed by this design. No test loads them. |
+
+## 19. Build record, 2026-12-31
+
+Sections 1 to 18 describe the tree as it was before the sync, and section 5 in particular ("How it works today") is the state the sync started from. This section records what the build changed in this document and what it found.
+
+### 19.1 Where the text was corrected to match the code
+
+| Section | As first written | As built, and why |
+|---|---|---|
+| 7.4 | "A Jest test asserts…", with no place named. | The test is under `scripts/`, not `src/`. A test under `src/` that names the refused key would make the `grep` guard of the same section print a match. |
+| 7.6 | The test sits beside the ones that use `stockBody`, in an existing file. | A new file, `stock_client_versions_test.go`. It adds one case the text implied and did not list: an `observations` value of the wrong shape (`null`, a string, a number, an array, an object with wrong types) still gets `200` and the same thumbmark. |
+| 7.3 | `apps/demo/src/render.ts` alone. | Also `apps/demo/src/signals.ts`. The demo's Vitest run has no DOM, so the rule is a pure function with its own test. |
+| 12.2 | `upstream-range.sh <old> <new>`, which always checks the old tree. | `<old>` is optional and defaults to `UPSTREAM`. The check runs only when `<old>` is the tag in `UPSTREAM` and skips test files. Run after the sync with `<old>` = `v1.12.0`, an unconditional check would fail on every file upstream changed in the range. |
+| 13, 7.3 | The package `NOTICE` gains the name of the refused file on the line about `experimental.ts`. | It is a paragraph of its own: `experimental.ts` was removed from an imported tree, and `observations.ts` was never in the fork. |
+| 14 | "`scripts/prepack.test.ts` passes" as the only check of the record. | No test tied `UPSTREAM` to the two `NOTICE` files and the README. `scripts/upstream-record.test.ts` does (section 12.2). |
+| 7.2, 7.3 | `src/options.ts` gets one doc comment. | Three: upstream added a comment to `exclude`, `include` and `stabilize`. The two sentences about observations are refused and the rest of each comment is taken. |
+| 7.3, 14 | The cache-check refactor is taken with no test named for it. | `src/functions/apiCache.test.ts`. The review found that no Jest test failed when `getApiPromise` stopped calling `getServedFromCache`: upstream's tests of the refactor are in `src/functions/observations.test.ts`, which is refused. The new file covers the in-memory result, a valid and an expired `localStorage` entry, their order, a request in flight and `cache_api_call: false`. |
+| 7.3 | The `signals` type is described and not tested. | `src/functions/signalsType.test.ts`. Removing `ua_tls_mismatch` from the type failed no test and no type check, because the index signature accepts any name. |
+
+Three things in the merge were not in the conflict table of section 7.4 and were handled by the dispositions:
+
+- Upstream's v1.14.0 `index.ts` names the condition `callsApi` in the block that starts observations. The block is refused whole, so the fork keeps its own `_options.api_key || _options.simple_request` test. The behaviour is the same.
+- `isApiServedFromCache` is taken into `api.ts` (section 7.2) and has no caller. `functions/index.ts` does not import it, and a test asserts the package entry does not export it.
+- Upstream's redaction test in `log.test.ts` merged without a conflict but calls two helpers, `arrangeFetch` and `VALID_ARTIFACT`, that belong to the experimental-payload tests the fork removed. The call is dropped; the fork's `beforeEach` already installs the fetch mock.
+
+### 19.2 What the build settled
+
+| Statement | Result |
+|---|---|
+| A stock 1.14.0 client works against nazr unchanged (18.2). | Holds. `stock-client.spec.ts` and the second test of `hash-agreement-proxied.spec.ts` pass for 1.14.0 on `chromium`, `firefox` and `webkit`, before and after the client change. The posted body has `observations.v === 1`. |
+| Stock 1.12.0 and 1.14.0 give the same thumbmark in one browser (18.2). | Holds on all three browsers: equal `thumbmark`, equal `clientHash`, equal `visitorId`. |
+| The fixtures regenerate with no diff (18.2). | Holds. `git diff --exit-code apps/api/testdata/fixtures` exits 0 after `pnpm --filter @nazr/thumbmark fixtures`. |
+| With `logging: false`, stock 1.14.0 makes no request to `thumbmarkjs.com` (18.2). | Holds on all three browsers. |
+| The obfuscated UMD keeps `classifyUserAgent` correct (18.3). | Holds. The UMD and the ES module agree on 20 user agents on all three browsers, and the UMD build is byte-identical across two builds. |
+| `jest-environment-jsdom ^30` runs the fork's DOM tests without change (18.3). | Holds. Taken at `^30.5.2`; the lockfile change swaps the Jest 29 environment and its dependencies for the Jest 30 one and touches no other package. |
+| The integrity values of section 18.1. | Recomputed from the npm tarballs of 1.12.0 and 1.14.0, whose own integrity equals the registry's. Both values are unchanged, and each jsDelivr file equals the tarball's. |
+| The conflict counts of section 7.4. | The same: 3, 1, 1, 3, and none in `options.ts` and `log.test.ts`. |
+| Upstream's `LICENSE` at `v1.14.0` equals `LICENSE.upstream`. | Holds. The file is not changed. |
+| The frame bundle gets a new content hash (7.3). | Holds: the widget's source is unchanged and its frame bundle is renamed. The widget and device-proof specs pass unchanged. |
+
+Still unverified, as in section 18.3: whether the `dist/` of the npm 1.14.0 package is a build of exactly the tag; what upstream's hosted API returns; the `0.0.0-beta.*` builds. The inference of section 18.2 about `exclude` on a new component was not tested either: this sync adds no component.
+
+`pnpm --filter @nazr/thumbmark upstream:diff` reports 18 differing files after the sync, where section 5.2 counted 25 against `v1.14.0` before it. Ten of the 18 are test files: nazr's own, and the upstream test files the fork changed.

@@ -106,6 +106,16 @@ The single API container is replaced, so there is a short interruption while it 
 
 Pin `NAZR_VERSION` to a release tag. With `latest`, which is the default of `compose.ghcr.yml`, a `pull` upgrades to whatever is newest, without a backup first.
 
+#### Releases that change the thumbmark
+
+A release in this table gives a browser a different thumbmark than the release before it. Stored hashes are not rewritten. A browser that still holds its `visitorId` keeps its visitor and gains the new thumbmark; a browser without one becomes a new visitor, and uniqueness scores shift until the old rows age past `NAZR_VISITOR_MATCH_WINDOW`. Thumbmarks and `fp` values that a consumer stored in its own database stop matching. Finish a rolling deployment of such a release without pausing between tasks: while old and new tasks run together, a browser with no stored id alternates between two visitors.
+
+| Release | What changes | When | For whom |
+|---|---|---|---|
+| v0.2.0 | Every thumbmark, once: a key was removed from the server's `header` component. | When the server is upgraded. | Every visitor of the deployment, on every client version. |
+
+The sync of `@nazr/thumbmark` from ThumbmarkJS v1.12.0 to v1.14.0 (package version 0.1.1) changes no thumbmark, for the fork and for the stock client. Client and server can be upgraded in either order.
+
 ### Rollback
 
 1. Stop the API: `docker compose stop api`.
