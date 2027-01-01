@@ -1,7 +1,7 @@
 # Visitor retention and deletion
 
 Date: 2026-12-31
-Status: draft for owner review. Nothing in this document is built. Section 20.2 lists the decisions the owner has not made. Each has a baseline, so that a plan can be written before they are answered; a baseline is a recommendation and not a decision.
+Status: approved by the owner on 2026-12-31, every open decision settled at the recommended baseline. Section 20 records the rulings. Both halves are built: the storage half (the migrations, the request-path changes, the sweep and its lock, the deletion and purge procedures, the audit row and the metrics: sections 7, 8, 9, 12, 13 and 14) and the surface half (the three commands, the admin route, the operator documentation and the smoke checks: sections 10, 17 and 18). What is still to be measured is in section 22.4. The plan is [2026-12-31-visitor-retention-and-deletion.md](../plans/2026-12-31-visitor-retention-and-deletion.md). Section 23 lists what the build changed in this document.
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md)
 Builds on: [2026-12-29-device-proof-design.md](2026-12-29-device-proof-design.md) (frame visitors, continuity tickets)
 
@@ -22,7 +22,7 @@ The audit that led to this document was written against an earlier tree. Three o
 
 - **Frame visitors are pruned today.** `Prune` deletes `widget_visitors` rows whose `last_seen` is older than `NAZR_VISITOR_MATCH_WINDOW`, and their `widget_visitor_hashes` rows go with them by cascade (`apps/api/internal/store/retention.go`; the cutoff is set in `pruneCutoffs`, `apps/api/cmd/nazr/serve.go`). What is missing on the frame side is deletion on request, and the pruning of old device hashes of a frame visitor that keeps returning (section 7.6).
 - **Continuity tickets are not stored.** A ticket is an HMAC-signed value held by the browser (`apps/api/internal/widgettoken/ticket.go`). No table holds tickets (`apps/api/migrations/`), so there is nothing to prune. What a ticket does after its visitor is deleted is in section 11.3.
-- **`ua_ja4_observations` holds no visitor-linked data.** Its key is `(ja4, ua_family)` and it has no API key, no visitor id and no address (`apps/api/migrations/00001_init.sql`). It is a count over all traffic. It is never pruned, and section 20.2 decision 5 asks whether it should be.
+- **`ua_ja4_observations` holds no visitor-linked data.** Its key is `(ja4, ua_family)` and it has no API key, no visitor id and no address (`apps/api/migrations/00001_init.sql`). It is a count over all traffic. It is never pruned, and stays so (section 20.2 decision 5).
 
 The rest of the audit holds: page visitors, their thumbmarks and the thumbmark counts are never deleted, and no deletion path exists for anything.
 
@@ -163,7 +163,7 @@ The same reasoning does not apply to `widget_visitors`: its `last_seen` index ex
 - A `visitor_thumbmarks` row whose `last_seen` is older than it is deleted, whether or not its visitor stays.
 - A page visitor whose `visitors.last_seen` is older than it, and which has no thumbmark row left, is deleted.
 - `0` or less: page visitors and their thumbmark rows are never pruned, which is today's behaviour.
-- The default is section 20.2 decision 1. The baseline is `0`.
+- The default is `0` (section 20.2 decision 1).
 - `Validate` rejects a positive value smaller than `NAZR_VISITOR_MATCH_WINDOW`, naming both variables. A smaller value would delete visitors that the match window still promises to find.
 
 ### 7.2 What "last seen" means
@@ -206,10 +206,10 @@ Why this order is safe:
 
 Behaviour on a large table:
 
-- A pass reads every row of `visitors` and `visitor_thumbmarks` once, by primary key. No transaction holds more than 256 advisory locks or 200 visitor rows. The default lock table has room for `max_locks_per_transaction` (64) times `max_connections` entries, shared by all sessions (verified, section 22.1).
+- A pass reads every row of `visitors` and `visitor_thumbmarks` once, by primary key. Every statement that walks a table in pages names its order column through the table alias (`SELECT v.id::text … ORDER BY v.id`). Beside `id::text` in the select list a bare `ORDER BY id` names that output column, which is text and which no index orders: the page is then found by reading and sorting every row after the cursor, and a pass reads the table once per page. The first build was written that way (section 23, item 18). `TestWalkingStatementsNeedNoSort` holds the statements to an index order. No transaction holds more than 256 advisory locks or 200 visitor rows. The default lock table has room for `max_locks_per_transaction` (64) times `max_connections` entries, shared by all sessions (verified, section 22.1).
 - While a batch of step 2 is open, a `/thumbmark` request with one of its thumbmarks waits for it. A batch is at most 256 deletes and 512 short statements.
 - The first run after the setting is switched on deletes the whole backlog. It runs in the background, and the job logs progress once per 100 000 deleted visitors.
-- A run has a time budget of 30 minutes for this sweep. A pass that does not finish keeps its cursor in process memory and continues at that replica's next run; a restart, or a run by another replica, begins a new pass from the start. Rows already deleted stay deleted, so a repeated pass only reads. Retention is therefore late by at most the length of a pass, never wrong.
+- A run has a time budget of 30 minutes for this sweep, checked after each page, so that every run makes progress. A pass that does not finish keeps its cursor in process memory and continues at that replica's next run; a restart, or a run by another replica, begins a new pass from the start. Rows already deleted stay deleted, so a repeated pass only reads. Retention is therefore late by at most the length of a pass, never wrong.
 - A transaction of the sweep or of a deletion that fails with `deadlock_detected` (SQLSTATE `40P01`) is run again, up to three times. Every one of them is safe to repeat. The design expects none on `visitors`, `visitor_thumbmarks` and `thumbmark_counts`; `Prune`'s existing multi-row deletes and a deletion's batches (section 8.4) can lock the same event, report or frame visitor rows in different orders, which is where one could occur.
 - Deleted rows are reclaimed by autovacuum. The document does not promise that disk space is returned to the operating system.
 
@@ -227,7 +227,7 @@ With visitor retention on, step 2 removes those rows. `visitors_sharing` then co
 
 ### 7.7 One replica prunes at a time
 
-- `retention` takes a session-level advisory lock before a run: `SELECT pg_try_advisory_lock($1)` on a connection acquired from the pool and held for the run, with a new constant beside `signingKeyLock` (`store/signing.go`). The constant lies outside the 32-bit range, so it cannot equal a `hashtext` lock key. The run's statements use other connections; the held one is 1 of the pool's 16.
+- `retention` takes a session-level advisory lock before a run: `SELECT pg_try_advisory_lock($1)` on a connection acquired from the pool and held for the run (`TryRetentionLock`), with a new constant, `retentionLock` in `store/retention.go` (`0x6e617a727265746e`, the bytes of "nazrretn"), of the same kind as `signingKeyLock` (`store/signing.go`). The constant lies outside the 32-bit range, so it cannot equal a `hashtext` lock key. The run's statements use other connections; the held one is 1 of the pool's 16.
 - The run releases the lock with `pg_advisory_unlock` and returns the connection. If the unlock cannot be confirmed, the connection is closed and not returned, because a session-level lock lasts until it is released or the session ends (verified, section 22.1). For the same reason a replica that dies mid-run does not block the others.
 - If the lock is taken, the run is skipped and counted (section 13).
 - The lock covers the whole job: events, widget reports, client logs, frame visitors, page visitors and the retired signing keys.
@@ -237,7 +237,7 @@ With visitor retention on, step 2 removes those rows. `visitors_sharing` then co
 ### 7.8 Batch sizes and the result
 
 - `pruneBatch` stays 10 000 for the four existing statements. The page of 5000, the 256 pairs and the 200 visitors are constants. None is a setting.
-- `Prune` returns a count per table instead of one total, so that the metrics of section 13 can be fed. Its callers are `retention` and the tests.
+- `Prune` returns a count per table instead of one total, so that the metrics of section 13 can be fed. Its callers are `retention` and the tests. `CountPrunable` returns, for the same cutoffs, what a run would delete, for the dry run of the command below.
 - New command `nazr retention run [--dry-run]`: one run of the same job in the foreground, under the same lock and without the time budget, printing the count per table. It reads the retention variables from its own environment. `--dry-run` counts and deletes nothing. It is what an operator runs before switching visitor retention on.
 
 ## 8. Deleting one visitor
@@ -279,6 +279,8 @@ A page visitor and a frame visitor of the same browser share no identifier. The 
 - With `follow_nonce`, the deletion extends to them: a page-side deletion also deletes the frame visitors of the linked reports, and the reverse. The `max_visitors` guard counts each side on its own.
 - It is off unless asked for (section 20.2 decision 6), because the page supplies the nonce and nazr does not verify that it came from the same browser (`server/thumbmark.go`, `validNonce`). Following a link can therefore reach a visitor that a page chose to name.
 - Only one step is followed. Links of the linked visitors are not.
+- **The linked side is deleted first, and on it the rows that carry the link go last.** The link is read from rows that the deletion of the selected side removes, so the linked visitors are deleted before it, by id. For a linked visitor "the value" of section 8.4 is the link and not its id: its events (or reports) that carry none of the link's nonces are deleted first, in batches; its thumbmark rows next; and its identity row goes in the final transaction together with the rows that carry the link and whatever a request added since. A run interrupted before that transaction therefore leaves the linked visitor in place and still linked, and the repeated request finds it again; a run past it has left nothing of that visitor. The order of section 8.4 (identity row, then the rows with the id) would leave events that only the link can find, and a second deletion that removes the other end of the link in the meantime would strand them. This was found by the concurrency test of section 17, not by the model.
+- One case remains and is accepted: a deletion that follows the link is interrupted before a linked visitor's final transaction, and before it is repeated another deletion removes the other end of the link. The linked visitor is then no longer linked and is not deleted by the repeat. It is a live visitor that has lost part of its events or reports, not a leftover: every row of it is still found by its own id.
 
 ### 8.4 Procedure
 
@@ -304,7 +306,7 @@ Frame side (`frame_visitor`, `device_hash`), which has no counts:
 
 1. Resolve, guard, dry run, as above.
 2. Reports of the selected ids that do not carry the value, in batches of 10 000: for `device_hash`, their reports with another device hash; for `frame_visitor`, none.
-3. The final transaction, per chunk: for `device_hash`, take `ResolveWidgetVisitor`'s advisory lock of `(key, H)` and resolve again, restarting from step 1 if the set grew. Lock the `widget_visitors` rows in id order `FOR UPDATE` and delete them; their hash rows go by cascade. Delete the chunk's reports that do not carry the value once more.
+3. The final transaction, per chunk: for `device_hash`, take `ResolveWidgetVisitor`'s advisory lock of `(key, H)` and resolve again, restarting from step 1 if the set grew. Lock the `widget_visitors` rows in id order `FOR UPDATE` and delete them; their hash rows go by cascade. Delete the chunk's reports that do not carry the value once more. A `device_hash` selection with no visitor, which is one that only reports without a token carry, has no chunk; the lock is still taken once and the selector resolved again, so that a report which earned a token since step 1 restarts the deletion and its visitor is deleted.
 4. Reports that carry the value, in batches until none is found: for `frame_visitor`, the reports with that `visitor_id`; for `device_hash`, every report of the key with that `device_hash`.
 5. The audit row.
 
@@ -315,13 +317,15 @@ Failure and repetition:
 - **Interrupted after it:** only events or reports that carry the value are left, and section 8.2 selects through them. The repeated run finds no identity row and deletes the rest.
 - **A repeated run of a `thumbmark` or `device_hash` deletion selects whatever holds the value at that time.** If the same or an identical device has visited since, its new visitor is selected as well, and the guard may then refuse at the default of 1. The dry run shows it.
 - **A visitor with very many thumbmark rows** (section 5.4) is handled by step 4's batching: the final transaction never deletes more than one thumbmark row per visitor.
-- **An audit row is written only by a run that reaches step 7.** A run that was interrupted and repeated writes one row, with the counts of the repeated run.
+- **An audit row is written only by a run that reaches step 7.** A run that was interrupted and repeated writes one row, with the counts of the repeated run. A run that is interrupted after its last batch and before the audit row has deleted everything; its repeat matches nothing, so that deletion has no audit row. The operator's own record of the request is what remains.
+- **The guard is applied again at every restart from step 1.** A `thumbmark` or `device_hash` deletion whose selection grows past `max_visitors` while it runs, because a new visitor showed the value, is refused at that point. No visitor row has been deleted by then, but the rows of the earlier selection that do not carry the value (steps 2 to 4) may be gone. A run with a raised limit finishes it.
+- **A time budget.** `DeleteRequest.Budget` bounds a call for the admin route (section 10.2): when it runs out between two batches the call returns with `complete: false` and the counts so far, and the same request is repeated. Without a budget the call works until it is done or has restarted ten times.
 
 ### 8.5 Requests in flight
 
 - **`InsertEvent` becomes conditional** (`store/events.go`): `INSERT INTO events (…) SELECT … FROM visitors WHERE id = $3 AND api_key_id = $2::uuid FOR KEY SHARE`. It inserts nothing when the visitor is gone, and that is not an error. While it runs, a delete of the visitor waits for it; a delete that came first makes it wait and then insert nothing. Step 5.5 runs after the visitor delete in the same transaction, so it sees every event that got in before. All three behaviours were tested (section 22.2).
 - **`RecordVisit` locks the visitor row `FOR NO KEY UPDATE` instead of `FOR UPDATE`** (`store/visitors.go`). Both serialize two visits of one visitor and both make a delete wait. `FOR UPDATE` would also make the first request's event insert wait for the second request's `RecordVisit`; `FOR NO KEY UPDATE` does not (tested, section 22.2).
-- **`Resolver.Resolve` retries once** (`internal/visitor/resolver.go`). Today a visitor deleted between `GetVisitor` and `RecordVisit` makes `RecordVisit` return `store.ErrNotFound`, which the handler answers with 503 (`server/thumbmark.go`). With pruning and deletion this stops being impossible. On `ErrNotFound` from `RecordVisit`, `Resolve` starts again once, ignoring the body id; the visitor is then matched by thumbmark or created.
+- **`Resolver.Resolve` retries once** (`internal/visitor/resolver.go`). Today a visitor deleted between `GetVisitor` and `RecordVisit` makes `RecordVisit` return `store.ErrNotFound`, which the handler answers with 503 (`server/thumbmark.go`). With pruning and deletion this stops being impossible. On `ErrNotFound` from `RecordVisit`, `Resolve` starts again once, ignoring the body id; the visitor is then matched by thumbmark or created. A visitor that the second attempt matched by thumbmark and that is deleted before that attempt records it is still a 503: the retry is once. The concurrency test counted 14 such requests in 49 232 under a sweep with a retention of 40 ms and four deleters, and 1 in 105 488 without the sweep (section 22.2).
 - **A response can still carry a deleted id.** A request whose `RecordVisit` committed just before the final transaction answers with the old `visitorId`; its event is not stored. The browser sends that id on its next call, where it names nothing (section 11.1).
 - **The frame side needs no change to its writes.** `ResolveWidgetVisitor` stamps `widget_reports.visitor_id` in the transaction that holds the visitor row lock, so the final transaction either waits for it and then deletes the stamped report, or comes first, after which the visitor is not found and a new one is created. A store error there already yields a token without `vid` (`server/widget_visitor.go`).
 - **Reports are inserted unconditionally** (`InsertWidgetReport`), before a visitor is resolved. A report with the device hash `H` that is stored while step 4 of a `device_hash` deletion runs is deleted with the others; its token then fails siteverify (section 11.2). One stored after step 4 is a new visit.
@@ -341,9 +345,9 @@ Failure and repetition:
 `PurgeKey(ctx, keyID, PurgeOptions) (DeletionResult, error)` in `store/deletion.go` deletes all visitor-linked data of one key and keeps the `api_keys` row.
 
 1. Events and widget reports of the key, in batches of 10 000 (`events_key_created_idx`, `widget_reports_key_nonce_idx`). Client logs with that `api_key_id`, by a scan; logs stored without a key cannot be attributed and stay until `NAZR_LOG_RETENTION` removes them.
-2. Frame visitors of the key in batches of 10 000; their hashes go by cascade. This uses the new index `widget_visitors_api_key_idx` (section 14); today `widget_visitors` has no index on `api_key_id`.
+2. Frame visitors of the key in batches of 10 000 in id order; their hashes go by cascade. For a key that holds few of the table's rows this reads the new index `widget_visitors_api_key_idx` (section 14); before this change `widget_visitors` had no index on `api_key_id`. For a key that holds most of them the planner reads the primary key in order with the key as a filter.
 3. Thumbmark rows of the key, as in section 7.4 step 2 with no time condition, walking `visitor_thumbmarks_lookup_idx`. A pair shared by many visitors is deleted in sub-batches of 5000 rows under its one lock. This empties the key's `thumbmark_counts`.
-4. Page visitors of the key that have no thumbmark row, as in section 7.4 step 3 with no time condition, by `visitors_api_key_idx`, waiting for a locked row instead of skipping it. `visitor_count` goes down by what was deleted.
+4. Page visitors of the key that have no thumbmark row, as in section 7.4 step 3 with no time condition, in id order after a cursor (by the primary key with the key as a filter, or by `visitors_api_key_idx` for a key that holds few of the rows), waiting for a locked row instead of skipping it. `visitor_count` goes down by what was deleted.
 5. One audit row with kind `key_purge`.
 
 - The key may be live. Rows created while the purge runs are deleted if a later batch sees them and stay otherwise; the counts stay right either way. To purge to empty, revoke the key first and wait two minutes: no code invalidates the key cache on a revoke, an entry lives 60 seconds in a process, and with Redis a process can copy an entry that another wrote up to 60 seconds earlier (`internal/auth/middleware.go`, `resolve`; `cmd/nazr/serve.go`, `NewKeyCache`).
@@ -354,7 +358,7 @@ Failure and repetition:
 
 ### 10.1 Commands
 
-Added to `usage` and `run` in `apps/api/cmd/nazr/main.go`, implemented in a new `apps/api/cmd/nazr/visitors.go` and in `keys.go`.
+Added to `usage` and `run` in `apps/api/cmd/nazr/main.go`, and implemented in a new `apps/api/cmd/nazr/visitors.go`, all three. `keys purge` is there and not in `keys.go`: `run` hands it over before `keysCmd`, whose 10-second timeout it must not have.
 
 ```text
 nazr visitors delete --key <key-id>
@@ -365,15 +369,17 @@ nazr retention run [--dry-run]
 ```
 
 - Exactly one selector. A value of `-` is read from standard input, so that the identifier need not appear in the shell history or the process list.
-- Output: the count per table, `linked`, and the audit id. `--json` prints the object of section 10.2.
-- Exit status: `0` done, including when nothing matched; `1` on an error; `2` on a usage error; `3` when the `max_visitors` guard refused.
+- Output: the count per table, `linked`, and the audit id. `--json` prints the object of section 10.2. A key purge prints no `linked` line, and its JSON object has zeros there.
+- Exit status: `0` done, including when nothing matched; `1` on an error; `2` on a usage error; `3` when the `max_visitors` guard refused. A refusal prints the number of visitors selected on standard error, and with `--json` also the route's `too_many_visitors` object on standard output.
+- A malformed selector value, a `--key` that is not a UUID and a `--max-visitors` below 1 are usage errors, found before the database is opened. No message echoes the selector value, malformed or not.
+- `nazr retention run` exits `1` and says `skipped` when another process holds the retention lock, and it refuses a positive `NAZR_VISITOR_RETENTION` below the match window as `nazr serve` does (`Config.Validate`). Its output names, beside each table, the setting that governs it.
 - These commands take as long as the data needs. They do not use the 10-second timeout of `keysCmd` (`cmd/nazr/keys.go`); they stop on an interrupt and can be run again.
-- They fail before deleting anything when the schema is older than migration `00008`, for example when `NAZR_AUTO_MIGRATE` is `false` and `nazr migrate` has not been run.
+- They fail before deleting anything when the schema is older than migration `00009`, the second of the two this change adds (`deletionSchema` in `cmd/nazr/visitors.go`; the draft said `00008`, which would let a deletion by frame visitor or device hash run without its indexes), for example when `NAZR_AUTO_MIGRATE` is `false` and `nazr migrate` has not been run.
 - Like the other commands, they load the configuration from the environment and need `NAZR_DATABASE_URL`. They run in the container: `docker compose exec api /nazr visitors delete …`.
 
 ### 10.2 Admin route
 
-Whether this route exists is section 20.2 decision 3. The baseline is that it does, for one visitor only.
+The route exists, for one visitor only (section 20.2 decision 3).
 
 `POST /admin/keys/{id}/deletions`, behind `auth.AdminMiddleware` like the other admin routes (`server/server.go`), with the route label `admin`.
 
@@ -403,8 +409,8 @@ Whether this route exists is section 20.2 decision 3. The baseline is that it do
 }
 ```
 
-- `200` for a completed deletion, a dry run and a selector that matched nothing (`matched: false`, zero counts, no `deletion_id`). Deleting twice is not an error.
-- `400 bad_request` for a malformed body, kind or value. `404 not_found` for a key id that is not a UUID or names no key. `409 too_many_visitors`, a new error code, with `"matched_visitors": <n>` when the guard refused. `503 store_unavailable` on a store error.
+- `200` for a completed deletion, a dry run and a selector that matched nothing (`matched: false`, zero counts, no `deletion_id`). Deleting twice is not an error. A dry run that matched nothing still answers `dry_run: true`.
+- `400 bad_request` for a malformed body, kind or value, and for a negative `max_visitors` (`0` or absent is the default of 1). `413 payload_too_large` for a body over `NAZR_BODY_LIMIT`, as on `POST /admin/keys`. `404 not_found` for a key id that is not a UUID or names no key. A wrong admin token is `403 unauthorized` and an unset one `404`, as on every admin route (`auth.AdminMiddleware`). `409 too_many_visitors`, a new error code, with `"matched_visitors": <n>` when the guard refused. `503 store_unavailable` on a store error.
 - **The identifier travels in the body, never in the path or the query.** A path such as `/admin/keys/{id}/visitors/{visitor}` would put the deleted identifier into every access log between the caller and nazr.
 - **Time budget.** The server's write timeout is 30 seconds (`cmd/nazr/serve.go`). The handler works for at most 20 seconds. If the procedure of section 8.4 has not reached its audit row by then, it answers `200` with `"complete": false`, the counts so far and no `deletion_id`. The caller repeats the same request until `complete` is true; section 8.4 says why a repeat finds what is left.
 - `nazr keys purge` and `nazr retention run` have no route. A purge runs for as long as the key has data.
@@ -463,7 +469,7 @@ CREATE INDEX deletion_log_created_idx ON deletion_log (created_at);
 - The link from a person's request to the row is the `deletion_id`, which the operator stores in the system where the request was handled.
 - `nazr serve` and the commands log one line, `visitor data deleted`, with the same fields and the `deletion_id`, and no identifier.
 - The table has no retention. It holds no visitor-linked data.
-- Whether a keyed hash of the deleted identifier should be kept is section 20.2 decision 4. The baseline is that it is not.
+- No keyed hash of the deleted identifier is kept (section 20.2 decision 4).
 
 ## 13. Metrics
 
@@ -480,12 +486,13 @@ Registered in the registry of `apps/api/internal/server/metrics.go`. The retenti
 
 - No label carries a key, an identifier or an address, as `docs/operations.md` promises for the existing metrics.
 - Each label value is exported at zero from the start, as `storeErrorOps` is today.
+- `server.ReportRetentionRun` and `server.ReportDeletion` feed them. The rows of a retention run are counted whatever its result, because a run that failed part of the way has still deleted them; the success timestamp and the duration move only for `ok`. A deletion `kind` or `result` outside the fixed sets is counted nowhere, so a value from a request body cannot become a label. The route counts a request with a valid kind and a malformed value, and one for a key that does not exist, as `error`; a request whose body cannot be read as a selector is counted in `nazr_requests_total` only. A dry run counts no rows. A refusal counts the rows the run had already deleted, which is none unless the selection grew while it ran (section 8.4).
 - A deletion made with the command line runs in another process and is not in any replica's metrics. It is in `deletion_log` and in that process's output.
 - With several replicas, only the one that held the lock moves the success timestamp. The alert in `docs/operations.md` is on the newest timestamp across replicas being older than three hours.
 
 ## 14. Migrations and rolling deploys
 
-The newest migration in `apps/api/migrations/` is `00007_edge.sql`, so the next free number is `00008`. This change takes `00008` and `00009`. Two other specs name `00008` for parts outside their baselines ([2026-12-31-thumbmarkjs-upstream-sync-design.md](2026-12-31-thumbmarkjs-upstream-sync-design.md), and the JA4+ architecture spec for its Phase B); whichever change is built second is renumbered. `latestMigration` in `apps/api/internal/store/store_test.go` is 7 and moves with it.
+Before this change the newest migration in `apps/api/migrations/` was `00007_edge.sql`. This change took `00008` and `00009`, and both are built. Two other specs name `00008` for parts outside their baselines ([2026-12-31-thumbmarkjs-upstream-sync-design.md](2026-12-31-thumbmarkjs-upstream-sync-design.md), and the JA4+ architecture spec for its Phase B); those are built later and are renumbered to the next free number then. `latestMigration` in `apps/api/internal/store/store_test.go` is 9.
 
 **`00008_deletion.sql`**, in a transaction: `CREATE TABLE deletion_log` and its index (section 12). Nothing else.
 
@@ -508,7 +515,7 @@ DROP INDEX CONCURRENTLY IF EXISTS widget_visitors_api_key_idx;
 
 - A plain `CREATE INDEX` blocks every insert, update and delete on the table until it is built; `CONCURRENTLY` does not, and cannot run in a transaction block (verified). goose runs a file with the `NO TRANSACTION` annotation statement by statement outside a transaction, on the connection that holds its session lock, and records the version after the last one (verified in the goose source).
 - A concurrent build that is interrupted leaves an invalid index that is ignored by queries and still costs writes. `CREATE INDEX CONCURRENTLY IF NOT EXISTS` would skip it and leave it invalid; dropping it first and building again gives a valid index (all three tested, section 22.2). So the file drops each index before creating it.
-- The two indexes on `widget_reports` are section 20.2 decision 8. Without them a deletion by frame visitor or device hash scans `widget_reports`.
+- The two indexes on `widget_reports` are included (section 20.2 decision 8). Without them a deletion by frame visitor or device hash would scan `widget_reports`.
 - No index is added to `visitors`, `visitor_thumbmarks`, `events` or `client_logs`. The page side uses `events_visitor_idx`, `events_thumbmark_created_idx`, `events_nonce_idx`, `visitors_api_key_idx`, `visitor_thumbmarks_lookup_idx` and the primary keys, all of which exist.
 
 Rolling deploy:
@@ -540,14 +547,14 @@ No component key, option name, request field, response field, claim, challenge f
 - **Authorisation.** Deletion needs the admin token or a shell in the container with the database URL. No visitor-facing route deletes anything, and no API key or verify secret can. A page cannot delete its own or another visitor.
 - **Destructive and irreversible.** There is no undo (section 20.2 decision 2). The guard on shared values, the dry run and the audit row are the safety measures.
 - **A deletion confirms nothing to the visitor.** The response goes to the operator. A request for an identifier that matches nothing answers like one that matched, with zero counts.
-- **Load.** A deletion's batches and the sweep's chunks are short transactions. The only table scans are over `client_logs`, and over `widget_reports` if decision 8 goes against the indexes.
+- **Load.** A deletion's batches and the sweep's chunks are short transactions. The only table scans are over `client_logs`.
 - **What stays after a deletion** is in sections 8.6 and 11, and the docs state it: backups, the browser's storage, a token until its `exp`, a ticket until its `exp`, and whatever the consumer stored.
 
 Privacy-law framing, only as far as the design uses it. This document draws no legal conclusion and does not say who is a controller or a processor in a nazr deployment, or whether any identifier here is personal data in a given deployment.
 
 - The GDPR's storage limitation principle, Article 5(1)(e), speaks of data "kept in a form which permits identification of data subjects for no longer than is necessary" (verified). Goal 1 gives the operator the setting to bound how long an unseen visitor is kept. It does not choose the duration.
 - Article 17(1) gives a data subject "the right to obtain from the controller the erasure of personal data" "without undue delay" on the grounds it lists (verified). Goals 2 to 4 give the operator the means to carry out such a request against nazr's database. Whether a request must be granted is not nazr's question.
-- Article 11(1) says that a controller whose purposes do not require identifying a data subject "shall not be obliged to maintain, acquire or process additional information" only in order to comply (verified). It is quoted because decision 4 is about keeping information for that purpose. The baseline against a tombstone rests on a design reason, not on this article: a tombstone is data about a deleted identifier that must itself be protected and expired.
+- Article 11(1) says that a controller whose purposes do not require identifying a data subject "shall not be obliged to maintain, acquire or process additional information" only in order to comply (verified). It is quoted because decision 4 is about keeping information for that purpose. The ruling against a tombstone rests on a design reason, not on this article: a tombstone is data about a deleted identifier that must itself be protected and expired.
 - Other laws were not read for this document (section 22.4).
 
 ## 17. Testing
@@ -569,19 +576,21 @@ Go, other:
 - `config`: `NAZR_VISITOR_RETENTION` parses; a positive value below the match window fails `Validate`; `--print-config` shows it.
 - `cmd/nazr`: `pruneCutoffs` with the new cutoff; the lock makes the second of two concurrent runs skip; usage errors and exit statuses of the three commands; a selector read from standard input.
 - `server`: the route's status codes and bodies; that the route is 404 without an admin token; `complete: false` at the time budget and completion on a repeat; the metrics after a run, a deletion, a refusal. `routes_doc_test.go` compares the routes registered in `server.go` with the table in `docs/protocol.md`, so the new route fails it until the document has it.
-- After a deletion: siteverify of a token whose report was deleted answers `invalid-token`; the token still verifies offline; the next report with the old ticket gets a new `vid` and `vsrc: "new"`; the next `/thumbmark` with the old `visitorId` gets a new one with `isNew: true`.
+- After a deletion: siteverify of a token whose report was deleted answers `invalid-token`; the token still verifies offline; the next report with the old ticket gets a new `vid` and `vsrc: "new"`; the next `/thumbmark` with the old `visitorId` gets a new one with `isNew: true`. The server package's tests run against a fake store, so these are held in three places. Against the real store: `TestDeleteByFrameVisitor` (a deleted report is not found by `MarkWidgetVerified`; the old ticket with a device hash nobody else has resolves to a new visitor with source `new`), `TestDeleteByDeviceHash` (`UpgradeWidgetReport` finds no report to upgrade) and `TestResolveAfterDeletionIntegration` (the old `visitorId` gets a new one with `IsNew`). In the server package, which they were in before this change: a report that is not found answers `invalid-token` (`siteverify_test.go`, "unknown jti"). And whole, with a real browser, a real token and its offline verification: the end-to-end run of section 23, items 17 and 27.
 
 Measured, not asserted (the result goes into the pull request):
 
 - `/thumbmark` throughput and latency with and without the conditional insert, against a `visitors` table of at least one million rows.
 - The duration of one sweep pass over one million and ten million visitors with nothing to delete, and of a first run that deletes half of them; the longest wait of a `/thumbmark` request behind a thumbmark batch during that run.
 
-End to end: `deploy/compose/smoke.sh` gains checks that create a visitor, delete it with `nazr visitors delete`, and see a new id on the next call. The check count stated in `CLAUDE.md` (29 today) changes with it. Demo e2e, client tests and fixtures are unaffected.
+The first of these and the one-million sweep were measured during the build (section 22.4). The ten-million sweep, the wait behind a batch and the index builds are still to be measured.
+
+End to end: `deploy/compose/smoke.sh` gains two checks in its base pass: it deletes the visitor it created with `nazr visitors delete` (the id on standard input), and sees a new id with `isNew: true` on the next call that sends the old one. The script ran 42 checks before this change and runs 44 now; `CLAUDE.md` said 41, and `CLAUDE.md`, `CONTRIBUTING.md` and `docs/deploy-compose.md` now say 44. Demo e2e, client tests and fixtures are unaffected.
 
 ## 18. Documentation changes
 
 - `docs/configuration.md`: `NAZR_VISITOR_RETENTION` in "Identity and storage" and in the printed example; the sentence on `NAZR_EVENT_RETENTION=0` and visitor ids; the three commands under "Subcommands".
-- `docs/operations.md`: a new section "Retention and deletion" (what is pruned and when, the first run, a deletion step by step, repeating an interrupted one, what a deletion does not reach, the restore rule of section 11.4, `nazr migrate` before a rollout on a large database); the six metrics in the reference; one alert.
+- `docs/operations.md`: a new section "Retention and deletion" (what is pruned and when, the first run, a deletion step by step, repeating an interrupted one, what a deletion does not reach, the restore rule of section 11.4, `nazr migrate` before a rollout on a large database); the six metrics in the reference; one alert, `NazrRetentionStale`, in the table and in `deploy/compose/alerts.example.yml`.
 - `docs/protocol.md`: the route in both route tables, its body, its codes; the admin token's new power.
 - `docs/widget.md`: what happens to a token and a ticket when their visitor is deleted; that `widget_reports` keeps `visitor_id` and `device_hash` until the report is pruned.
 - `README.md`: one line on retention and deletion, with a link to `docs/operations.md`.
@@ -607,7 +616,7 @@ Existing tokens, tickets, API keys, verify secrets and signing keys are unaffect
 
 ### 20.1 Made in this document
 
-These are the author's calls. None was put to the owner, and the owner can overturn any of them.
+These are the author's calls. The owner accepted all of them as written on 2026-12-31.
 
 1. Stale page visitors are found by a keyset sweep, not by an index on `last_seen` (section 6.1).
 2. Thumbmark rows are deleted only under `RecordVisit`'s advisory lock, in a step before the visitor rows, so that the counts are exact (section 6.2). The cheaper unlocked recount was tested and left wrong counts.
@@ -620,23 +629,21 @@ These are the author's calls. None was put to the owner, and the owner can overt
 9. A positive `NAZR_VISITOR_RETENTION` below the match window is a start-up error (section 7.1).
 10. Client logs are deleted by matching the thumbmark in their body, across keys for rows stored without one (section 8.2).
 
-### 20.2 Open for the owner
+### 20.2 Made by the owner
 
-Each has a baseline. The plan is written against the baselines and each is one small change to reverse.
+The owner ruled on each of these on 2026-12-31 and took the recommended baseline every time. The alternatives are kept for the record. Each ruling is one small change to reverse.
 
-1. **The default of `NAZR_VISITOR_RETENTION`.**
-   - (a) `0`: page visitors are kept until the operator sets a value. No data is deleted on upgrade.
-   - (b) Equal to `NAZR_VISITOR_MATCH_WINDOW` (720h): the shortest value the design allows. A visitor that returns after a month away gets a new id even though its browser kept the old one, which today it never does.
-   - (c) Equal to `NAZR_EVENT_RETENTION` (2160h): a visitor is deleted when its last event is, so nothing about an unseen visitor outlives 90 days. With event retention off, visitors are kept too.
-   - Under (b) and (c) the first start after the upgrade deletes every visitor older than the value, and the only way back is a restore.
-   - **Baseline: (a)**, with the docs recommending that operators set a value. The reason is the anti-goal of section 3 and nothing else; (c) is the stronger default for privacy and is the one to choose if deleting on upgrade is acceptable with a release note.
-2. **Hard delete only, or a soft delete first.** A soft delete would mark rows and remove them after a grace time, which allows an undo and means the data is still held while a request is reported as done. **Baseline: hard delete only.** The dry run and the guard take the place of the undo.
-3. **An admin route, or the command line only.** The command needs a shell in the container. The route lets a consumer's backend carry out requests without one, and adds deletion to what the admin token can do. **Baseline: the route for one visitor (section 10.2), the command line for everything, and no route for a key purge.**
-4. **A tombstone.** A keyed hash of each deleted identifier could be kept, for a limited time or for ever, to prove later that a given identifier was deleted, or to refuse to record it again. It is information about the deleted visitor kept after the deletion, it must itself be protected and expired, and it does not survive a restore any better than the rest of the database. **Baseline: none.** The audit row and the operator's own record carry the proof.
-5. **Pruning `ua_ja4_observations`.** It grows by one row per distinct `(ja4, ua_family)` and is never pruned. It holds no visitor-linked data. Pruning rows not seen for some time would also drop pairs that classification reads (`UAJA4Families`). **Baseline: unchanged, and documented as an aggregate.**
-6. **Whether a deletion follows the nonce link by default** (section 8.3). **Baseline: no.** The link is reported as a count and followed on request.
-7. **`nazr keys purge --delete-key`.** It removes the key's row, which holds the label, prefix and origins, after the data. **Baseline: included, refused unless the key was revoked at least two minutes ago.**
-8. **The two indexes on `widget_reports`** (section 14). They add two index writes to every widget report and make the visitor update of a report a non-HOT update. Without them a frame-side deletion scans the table. **Baseline: included.** `events` already has the equivalent index, `events_visitor_idx`.
+1. **The default of `NAZR_VISITOR_RETENTION`.** Ruling: **`0`**. Page visitors are kept until the operator sets a value, and no data is deleted on upgrade. The docs recommend that operators set a value.
+   - Not chosen: equal to `NAZR_VISITOR_MATCH_WINDOW` (720h), the shortest value the design allows, under which a visitor that returns after a month away gets a new id even though its browser kept the old one.
+   - Not chosen: equal to `NAZR_EVENT_RETENTION` (2160h), under which a visitor is deleted when its last event is. It is the stronger default for privacy.
+   - Under either of the two, the first start after the upgrade would delete every visitor older than the value, and the only way back would be a restore. That is the anti-goal of section 3, and the reason for the ruling.
+2. **Hard delete only, or a soft delete first.** Ruling: **hard delete only.** A soft delete would mark rows and remove them after a grace time, which allows an undo and means the data is still held while a request is reported as done. The dry run and the guard take the place of the undo.
+3. **An admin route, or the command line only.** Ruling: **the route for one visitor (section 10.2), the command line for everything, and no route for a key purge.** The command needs a shell in the container. The route lets a consumer's backend carry out requests without one, and adds deletion to what the admin token can do.
+4. **A tombstone.** Ruling: **none.** A keyed hash of each deleted identifier could be kept, for a limited time or for ever, to prove later that a given identifier was deleted, or to refuse to record it again. It is information about the deleted visitor kept after the deletion, it must itself be protected and expired, and it does not survive a restore any better than the rest of the database. The audit row and the operator's own record carry the proof.
+5. **Pruning `ua_ja4_observations`.** Ruling: **unchanged, and documented as an aggregate.** It grows by one row per distinct `(ja4, ua_family)` and is never pruned. It holds no visitor-linked data. Pruning rows not seen for some time would also drop pairs that classification reads (`UAJA4Families`).
+6. **Whether a deletion follows the nonce link by default** (section 8.3). Ruling: **no.** The link is reported as a count and followed on request (`follow_nonce`).
+7. **`nazr keys purge --delete-key`.** Ruling: **included, refused unless the key was revoked at least two minutes ago.** It removes the key's row, which holds the label, prefix and origins, after the data.
+8. **The two indexes on `widget_reports`** (section 14). Ruling: **included.** They add two index writes to every widget report and make the visitor update of a report a non-HOT update. Without them a frame-side deletion scans the table. `events` already has the equivalent index, `events_visitor_idx`.
 
 ## 21. Left to the builder, and left out
 
@@ -672,7 +679,7 @@ The PostgreSQL pages were the version 19 documentation.
 
 ### 22.2 Verified by test on 2026-12-31
 
-On a throwaway PostgreSQL 19.0 (the `postgres:19-alpine` image the Go tests use) with nazr's migrations `00001` to `00007` applied. These are tests of SQL, not of Go code that does not exist yet.
+On a throwaway PostgreSQL 19.0 (the `postgres:19-alpine` image the Go tests use) with nazr's migrations `00001` to `00007` applied. These were tests of SQL, made before the Go code existed. The Go tests that replaced them are listed at the end of this section.
 
 With two sessions:
 
@@ -692,21 +699,95 @@ With a model: the transactions of `RecordVisit`, `CreateVisitor`, the conditiona
   - The same with the stale-row delete changed to lock the visitor rows first, two runs: no deadlock, and 5 count rows wrong at rest, 3 of which counted one visitor for a thumbmark no visitor had.
 - **The design of sections 7.4 and 8.4**, with several sweepers at once, which is harsher than section 7.7 allows. Five runs, 60 772 script runs: no deadlock, no failed transaction, every count equal to a fresh count at rest, `visitor_count` equal to the number of visitors, and, in the two runs without a sweep, no event of a deleted visitor. The final transaction restarted 202 to 830 times a run under this load.
 
+With the Go code, on 2026-12-31, on PostgreSQL 19.0 (`apps/api/internal/store`, run with `NAZR_TEST_REQUIRE_DB=1` and `-race`):
+
+- **The concurrency test** (`stress_test.go`) is the port of the model. Two stores on one database, as two replicas: 8 request loops (the resolver's steps with its one retry, then the event insert) on 600 browsers and 40 thumbmarks, 3 widget report loops on 200 frames and 20 device hashes, 2 sweepers at once with a retention of 40 ms together with the frame visitor prune, 2 deleters by thumbmark, 1 each by visitor id, device hash and frame visitor id, a third of them following the nonce link and a quarter interrupted at a random step and repeated at rest, and a second key that is visited and purged at once. It has two variants, with and without the sweep. Two seconds each in CI; `NAZR_STRESS_DURATION` sets a longer run.
+- **The long run, two minutes for each variant.** With the sweep: 49 232 visits, 37 064 widget reports, 8282 sweep passes, 57 709 completed deletions, 3155 interrupted ones, 1136 restarts of a final transaction. Without it: 105 488 visits, 45 871 reports, 59 130 deletions, 3519 interrupted, 2960 restarts. In both: no deadlock was reported by PostgreSQL, so the retry of section 7.4 never ran; no request, sweep, deletion or purge returned an error; at rest every `thumbmark_counts` row and every `visitor_count` equalled a fresh count, with no count row for a thumbmark without a row; no row of a visitor that a completed deletion had selected was left in any table; and after every thumbmark and device hash had been deleted the key had no event, thumbmark row, count row, device hash or report left. Without the sweep, where a deletion is the only thing that removes rows, no event named a visitor that did not exist and no report a frame visitor that did not, after the interrupted deletions had been repeated.
+- **What it found.** The first order for the linked side of a deletion that follows the nonce link stranded events (section 8.3). The order there is the corrected one.
+- **The unit tests** (`retention_test.go`, `deletion_test.go`, `widget_visitors_test.go`) cover the list of section 17 for the store, with the two-session behaviours above as Go tests: the sweep's batch waits for a visit that holds the pair's lock and then keeps the refreshed row; a deletion waits for an open event insert and then removes the event; `RecordVisit` does not wait for an event insert of the same visitor.
+- **The migrations** run through `store.Migrate` for every test. `00009` is a `NO TRANSACTION` file, and `TestMigrateOverInvalidIndex` applies it to a database left with an invalid index of the same name and ends with a valid one. `TestMigrateConcurrent` runs four `Migrate` calls at once over both.
+
+With the review's own load, on 2026-12-31, on PostgreSQL 19.0. The three runs of the load and the purge that was killed ran the code as the review corrected it (section 23, items 18 to 20); the same three runs had passed on the build before the corrections, and the deletion that was killed and the rolling deploy ran that build. The harness is not kept in the repository.
+
+- **The load.** Three runs under `-race`, each with two request replicas and two replicas for retention and deletions on one database: 22 request clients (14 on `/thumbmark`, 6 on widget reports with siteverify and interactive upgrades, 2 on a key that is purged meanwhile), 9 deleters over the four selectors, stored `/log` bodies, and a control key that holds the same thumbmarks, device hashes and nonces and is never deleted from. Of the deletions some had a budget of 1 to 20 ms, some were interrupted at a random step, and some ran at the default guard; each of those was repeated at rest.
+  - Four minutes with the retention job under its lock in both replicas, a visitor retention of 60 ms and an event and log retention of 1.5 s: 36 924 visits, 47 168 frame reports, 81 554 completed deletions, 1791 interrupted, 2252 stopped by their budget, 1296 refused, 1890 restarts of a final transaction.
+  - Three minutes with no retention at all: 79 443 visits, 77 909 frame reports, 114 324 completed deletions, 3162 interrupted, 3839 stopped by their budget, 2336 refused, 2051 restarts.
+  - Three minutes with the retention job and with 6 of the 14 `/thumbmark` clients and one pruning loop running the statements of the previous release (`RecordVisit` with `FOR UPDATE`, the unconditional event insert, `Prune` with no lock and no retry): 21 318 visits by this version and 6390 by the previous one, 124 of which got the 503 that this version retries, 29 699 frame reports, 56 981 completed deletions.
+- **The result.** No request, retention run, deletion or purge returned an error other than the second miss of section 8.5, a visitor deleted twice under one request: 8 of 36 924 visits in the first run, where a visitor lived 60 ms, 1 of 79 443 in the second and 6 of 21 318 in the third. At rest every `thumbmark_counts` row and every `visitor_count` equalled a fresh count. No row of a visitor that a completed deletion had selected was left in any table. Every row of the control key was unchanged (a hash over each of its rows in every table of section 5.1, taken before and after). After every thumbmark and device hash had been deleted and one sweep had run, the key had no row in `visitors`, `visitor_thumbmarks`, `thumbmark_counts`, `events`, `widget_visitors`, `widget_visitor_hashes` or `widget_reports` and a `visitor_count` of 0. In the run without retention no event named a visitor that did not exist and no report a frame visitor that did not. In the run with the previous release writing, the counts were exact as well, and no event that it wrote for a deleted visitor happened to be left; section 14 says why that is not promised.
+- **Deadlocks occur where section 7.4 expects them, and nowhere else.** In the runs of this load, before and after the review's corrections, PostgreSQL reported two kinds: `Prune`'s frame visitor delete against the lock statement of a frame-side final transaction, and `Prune`'s event delete against the same statement of another session (the previous release prunes without the lock). Each victim was a statement that retries, and the retry succeeded. None involved a request.
+- **Locks and transactions.** No backend held more than 53 locks. The longest transactions seen were statements that waited for the key's `api_keys` row, which `CreateVisitor`, a final transaction and a sweep chunk all update: up to 4.3 s under this load with the race detector on; the slowest visit took 3.6 s. A final transaction holds its advisory lock and its visitor rows while it waits there. Section 22.4 has the wait measured without the race detector.
+- **SIGKILL.** `nazr visitors delete` by a thumbmark that selected 100 000 visitors, on a database with 1.27 million events, was killed with `kill -9` five times, and `nazr keys purge` four times while 16 clients of the previous release wrote to the key. After every kill the counts were exact, no thumbmark row was without its visitor and no transaction was left open; the next run finished, and the run after it matched nothing.
+- **A rolling deploy.** On a database at `00007` with one million widget reports, 300 000 frame visitors and 16 clients of the previous release writing, `nazr migrate` of this version applied `00008` and `00009` in 1.9 s. The old clients saw no error, during it or during a retention run and deletions of this version afterwards, and the three indexes were valid.
+- **What it found.** The statements that walk a table sorted it for every page (section 23, item 18); a deletion by a device hash that no visitor had yet did not resolve again under the lock (item 19); and four behaviours had no test that failed without them (item 20).
+
 ### 22.3 Inferred
 
-- That the lock order of section 7.4 cannot deadlock with `RecordVisit`, `CreateVisitor`, `ResolveWidgetVisitor` or a second deleter. It follows from the order in which each takes its locks, and the model test found none. The Go concurrency test of section 17 is the check on the real code.
-- That the frame-side procedure of section 8.4 is exact. It follows from `ResolveWidgetVisitor` holding its visitor's row lock while it stamps the report. It was not modelled.
+- That the lock order of section 7.4 cannot deadlock with `RecordVisit`, `CreateVisitor`, `ResolveWidgetVisitor` or a second deleter. It follows from the order in which each takes its locks. The model test found none, the Go concurrency test found none in four minutes and the review's load found none that involved a request in ten (section 22.2); none is a proof.
+- That the frame-side procedure of section 8.4 is exact. It follows from `ResolveWidgetVisitor` holding its visitor's row lock while it stamps the report. The Go concurrency test checks it in the variant without the sweep.
 - That a key cache entry can outlive a revoke by up to two minutes with Redis (section 9). It follows from reading `resolve`; no test measures it.
 - That a restart of the final transaction is rare outside the model's load.
 
 ### 22.4 Unverified
 
-- The cost of the conditional insert on `/thumbmark`, the duration of a sweep pass on a large table, and how long a request waits behind a thumbmark batch. Section 17 names the measurements. If the sweep proves too slow, the fallback is the index of section 6.1 with its cost on the request path.
-- How long the concurrent index builds take on a large `widget_reports`.
-- That a deletion's event, report or frame visitor deletes never deadlock with `Prune`'s. Section 7.4 answers with a retry instead of a proof.
+- The cost of the request-path change, the duration of a sweep and the wait of a request behind one under a production load. What was measured on 2026-12-31 is below; it is one developer machine (PostgreSQL 19.0 in Docker on macOS, where a commit costs most of a millisecond), not a production measurement. If the sweep proves too slow, the fallback is the index of section 6.1 with its cost on the request path.
+- How long the concurrent index builds take on a `widget_reports` table of more than one million rows. On one million, under write load, both migrations took 1.9 s (section 22.2).
+- How long a request waits for the key's `api_keys` row when many new visitors are created while deletions run (section 22.2, "Locks and transactions").
+
+Measured on 2026-12-31, against a `visitors` table of one million rows (`apps/api/internal/store/bench_test.go`, `TestSweepMeasure`):
+
+- **The conditional event insert.** In one transaction, so that no commit is in the number, the old unconditional insert took a median of 112 µs a statement and the conditional one 154 µs (five runs of 50 000 each; ranges 109 to 123 and 134 to 214). The difference, about 40 µs, is the primary-key lookup of the visitor and its key-share lock.
+- **A whole request's writes** (`RecordVisit`, then the event insert, each committing). Before the change 2.8 to 3.1 ms a request with one client and 0.59 to 0.84 ms with eight; after it 2.3 to 2.7 ms and 0.56 to 0.73 ms (three runs of 20 000 each). The runs differ from each other by more than the change costs, so at this resolution the change is not visible in a request. `RecordVisit` alone: 1.5 to 1.8 ms before and after with one client.
+- **The sweep.** One pass over one million visitors with nothing to delete: 0.59 s. A pass that deletes half of them, 500 000 visitors and 500 000 thumbmark rows spread over 5000 thumbmarks: 24 s, about 21 000 visitors a second. Over ten million visitors: 6.5 s with nothing to delete, and 8 minutes for the pass that deletes five million visitors and five million thumbmark rows, about 10 000 visitors a second, which is inside the 30-minute budget. The first build measured 7.7 s and 35 s for one million, because every page of its walk read and sorted the rest of the table (section 23, item 18); its cost grew with the square of the table, which puts a pass over ten million with nothing to delete at about thirteen minutes (an estimate, not a measurement).
+- **A request during the sweep.** 16 clients on one million visitors (seven requests in ten by a returning visitor, two by a visitor that the sweep is about to delete, one by a new visitor), each request being the resolver's statements and the event insert. Without a sweep: median 4.5 ms, 99th percentile 9.3 ms, longest 400 ms in 65 214 requests. During a sweep that deleted 474 612 visitors in 62 s: median 5.8 ms, 99th percentile 27 ms, 99.9th 135 ms, longest 244 ms in 130 984 requests. No request failed; four resolved again after their visitor was deleted, and none missed twice.
+- **A key purge.** A key with 227 000 visitors, 285 000 thumbmark rows, 621 000 events, 152 000 frame visitors and 660 000 reports: 22 s. The first build took 52 s for the same data, the difference being the sort described above, which grew with the square of the number of visitors.
+- **A deletion by a shared thumbmark.** A thumbmark that selected 100 000 visitors with 200 000 events and 100 000 thumbmark rows: 111 s (measured on the first build). Each final transaction of 200 visitors resolves the whole selection again under the lock, so the time grows with the square of the selection; a selection of 45 visitors took 30 ms. A visitor with 150 000 events was deleted in 2.8 s.
+- Whether three retries are always enough for a deadlock between a deletion's event, report or frame visitor deletes and `Prune`'s. They do deadlock (section 22.2); every one seen was resolved by the first retry.
 - GDPR Article 12(3) on the time to answer a request and Article 19 on notifying recipients were not read in full and the design does not rely on them. No other law (for example the CCPA, the UK GDPR or the ePrivacy Directive) was read.
 - Whether any identifier in section 5.1 is personal data in a given deployment, and who holds which role under any law. This document takes no position.
 
 ### 22.5 Checked in nazr's code
 
 Every statement in sections 2, 5, 8.5, 9, 10, 11 and 14 about what the code does today was read in the file named beside it, in the tree described at the top. Nothing was taken from the handoff notes or from memory of an earlier tree.
+
+## 23. What the build changed in this document
+
+The storage half was built on 2026-12-31 against this document at the rulings of section 20.2. Where the code and the text disagreed, the text was changed in the same change. These are the changes, so that a reader of an earlier copy can see them.
+
+1. **The linked side of a deletion that follows the nonce link** (section 8.3, the last two points). The draft gave no order for it. The order that section 8.4 gives for a visitor selected by id stranded events when a second deletion removed the other end of the link before an interrupted one was repeated. The linked side now deletes the rows that carry the link last, in the transaction that deletes the identity row.
+2. **An interruption between the last batch and the audit row** leaves a finished deletion without an audit row (section 8.4). The draft said that a run that was interrupted and repeated writes one row.
+3. **The guard after a restart** (section 8.4). The draft said a refused deletion deletes nothing. That holds for the first resolution; a selection that grows past the limit while the deletion runs is refused after the rows that do not carry the value may have gone.
+4. **`Resolve` after its one retry** (section 8.5). A second miss is still a 503. The draft did not say so.
+5. **The sweep's budget is checked after a page** (section 7.4), so a run always makes progress.
+6. **Rows deleted by a failed retention run are counted** in `nazr_retention_deleted_rows_total` (section 13). The draft did not say which.
+7. **`CountPrunable`** (section 7.8) and **`DeleteRequest.Budget`** (section 8.4) are named, for the dry run of `nazr retention run` and for the admin route's time budget.
+8. **`CreateVisitor` is not changed.** Nothing in this document changed it, and the build found no reason to: its one statement inserts the visitor and then updates the key row, which no other writer holds while it waits for a visitor row.
+9. **Sections 14, 22.2, 22.3 and 22.4** say what is built, what the Go tests showed and what was measured.
+
+The surface half was built on 2026-12-31 on top of it. Its changes to this document:
+
+10. **The schema the commands need is `00009`, not `00008`** (section 10.1).
+11. **`nazr retention run` when the lock is held** exits `1` with the word `skipped` (section 10.1). The draft did not give the exit status.
+12. **Usage errors of `nazr visitors delete`** (section 10.1): a malformed value, a key id that is not a UUID and a `--max-visitors` below 1 exit `2` before the database is opened, and no message echoes the value.
+13. **The route's other answers** (section 10.2): `400` for a negative `max_visitors`, `413` for an oversized body, `403` for a wrong token, and `dry_run: true` for a dry run that matched nothing. The draft's test list said `401` for a wrong token; the admin middleware answers `403 unauthorized`.
+14. **What the route counts as `error`, and that a refusal counts rows already deleted** (section 13).
+15. **The smoke script** had 42 checks, not 29, and has 44 now (section 17).
+16. **The selector format check is exported** as `store.ValidSelector`, so that the command can refuse a malformed value as a usage error. `server.DeletionResponse` is the one JSON form for the route and for `--json`, and `server.LogDeletion` writes the `visitor data deleted` line for both.
+17. **Verified end to end on 2026-12-31** against `bin/nazr` in `terminate` mode, PostgreSQL 19.0 and headless Chromium loading a host page with the widget: every selector with a dry run and a real run, the guard on a thumbmark shared by two visitors, `follow_nonce`, a key purge with `--delete-key` refused before the two minutes and allowed after, a retention run at a server's start with `NAZR_VISITOR_RETENTION=3s`, and the behaviour of section 11 for a returning browser, a stored ticket and an unspent token. After each deletion no row of the deleted visitor was left in any table of section 5.1, every count equalled a fresh count, and no deleted identifier was in `deletion_log`, in `/metrics` or in the server's log.
+
+The storage half was reviewed on 2026-12-31 with a load of the review's own (section 22.2). The review changed the code in three ways, and this document with it:
+
+18. **The statements that walk a table name their order column through the table alias** (sections 7.4 and 9). As first built they read `SELECT id::text FROM visitors WHERE id > $1 ORDER BY id LIMIT $2`. In PostgreSQL an `ORDER BY` name that matches an output column means that column, here the text cast, which the primary key does not order. So every page of the sweep read and sorted all the visitors after its cursor, and so did every chunk of a key purge, every batch of a deletion's thumbmark rows and every batch of a purge's frame visitors. The result was right and the cost grew with the square of the table. The sweep's three statements, the two lock statements of the final transactions, the thumbmark row read of a deletion and the two walks of a purge now say `ORDER BY v.id` (or `x.visitor_id, x.thumbmark`) and are constants in `store/retention.go`; `TestWalkingStatementsNeedNoSort` fails for each of them when the alias is removed. Section 22.4 has the numbers before and after.
+19. **A deletion by a device hash that no visitor has yet** (section 8.4, frame side, step 3). With a selection of no visitor there was no chunk, so the lock was not taken and the selector was not resolved again. A report that earned a token between step 1 and step 4 then lost its report to step 4 and kept its new visitor and the hash row. The lock is now taken once for an empty selection too.
+20. **Tests for four behaviours that nothing held in place.** Removing each of these left every test green: the key-share lock of `InsertEvent` (the test of it ran a copy of the statement, not the function); the second delete of late events in a page-side final transaction; the second delete of late reports in a frame-side one, which only the concurrency test caught, and not in every run; and the guard before the link is followed. Also `TestMigrateOverInvalidIndex` left one of the three indexes invalid and now does so for each. The new tests are `TestInsertEventWaitsForVisitorDelete`, `TestDeleteFinalTransactionTakesLateEvents`, `TestDeleteFrameFinalTransactionTakesLateReports`, `TestDeleteGuardRefusesBeforeFollowingTheLink` and `TestDeleteDeviceHashGrowsFromNoVisitor`.
+21. **Section 9** said that a purge reads page visitors by `visitors_api_key_idx` and frame visitors by `widget_visitors_api_key_idx`. In id order the planner reads the primary key with the key as a filter when the key holds most of the rows. The text says so now.
+22. **Sections 22.2 to 22.4** have the review's load, the deadlocks it saw, and the measurements over ten million visitors, of a request during a sweep, of a key purge and of the index builds under write load.
+
+The surface half was reviewed on 2026-12-31: the commands, the route, their error paths, authorisation and key scoping, the audit row, the logs and the documentation. The review changed no behaviour. What it changed:
+
+23. **Two assertions that asserted nothing** (`TestDeleteByFrameVisitor`). The siteverify check after a deletion only logged, and the check of the old ticket went through a fixture helper that removes a ticket whose visitor does not exist, so the ticket never reached `ResolveWidgetVisitor`. Both now fail when the behaviour of section 11 is broken, and `TestDeleteByDeviceHash` has the interactive offer for a deleted report. Section 17 says where each "after a deletion" case is tested.
+24. **The two minutes of `--delete-key` had no test at the boundary.** A key revoked a moment ago was refused and one revoked 121 seconds ago accepted, so a grace of one minute passed every test. `TestPurgeKeyDeleteKey` now refuses a key revoked 110 seconds ago.
+25. **Five more behaviours of the surface that nothing held in place:** the route's `413` for an oversized body; that the route, and that the command, do not follow the nonce link unless asked (section 20.2 decision 6: a handler that always followed it passed every test); that the commands refuse a schema at `00008`, with the audit table and without the indexes (the test only tried `00007`); and the set of fields of the `visitor data deleted` line, where a new field would be a new place for an identifier. Each has a test now. 52 mutations of the route, the commands and the key scoping of the store's statements were run in a scratch copy; before these tests, those five and the grace above survived. Two survive by design: the key condition of the statement that locks visitor rows in a final transaction, whose ids are already resolved under the key, and the route's own check that the key id is a UUID, which the store repeats.
+26. **Section 10.1 still named `keys.go`** for `keys purge`, which is in `visitors.go`. `docs/protocol.md` said a revoke takes effect within 60 seconds; with Redis it is up to two minutes, which is the figure section 9 and `--delete-key` use, and the document says so now.
+27. **Verified end to end again on 2026-12-31,** on the code as the two reviews left it: `nazr` built from the tree in `terminate` mode at debug level with the request log on for every route and the raw client address and user agent in it, PostgreSQL 19.0, headless Chromium. Added to the run of item 17: a third key that is never deleted from, visited by browsers with the same thumbmarks and device hashes as the deleted ones; the rows of every table before and after each selector. For each of the four selectors the rows gone from each table were exactly the counts the command or the route reported, and no other row of the database changed: a hash over every row of the third key in every table was the same before the first deletion and after the last, and after the purge of another key. An identifier of the third key asked for under the first matched nothing, by route and by command. The route answered `403` with no token, a wrong token, an API key and a verify secret. None of the 12 deleted identifiers was in `deletion_log`, in `/metrics`, in the output of a command that read it from standard input, or in the server's log, which had a request log line for each of the 17 calls of the route. `deploy/compose/alerts.example.yml` passes `promtool check rules`.
+
+Not changed, and worth knowing: a deletion that follows the nonce link follows the links of the visitors its first resolution selected. A visitor that joins a `thumbmark` or `device_hash` selection while the deletion runs is deleted, and its own links are not followed; a repeat with `follow_nonce` cannot find them either, because the rows that carried the link are gone. `linked` in the result counts the first resolution.

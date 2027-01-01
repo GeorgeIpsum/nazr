@@ -17,7 +17,7 @@ pnpm lint:biome      # Biome on workspace sources, root files and .github (docs/
 pnpm typecheck       # builds dependency packages first (turbo ^build)
 pnpm test
 pnpm build
-pnpm smoke:compose   # runs 41 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
+pnpm smoke:compose   # runs 44 checks against an already running compose stack, then down -v (KEEP=1 keeps it)
 ```
 
 Single tests:
@@ -63,7 +63,7 @@ Component keys and option names are wire format. The stock `@thumbmarkjs/thumbma
 - **`proxied`** reads JA4 from the `x-ja4` header on an edge-trusted request (`internal/server/edge.go`).
 - **`plain`** is HTTP/1.1 only, for local development and tests.
 
-HTTP/1.1 over TLS has no header order. `classify` (with `ua`) applies the rule table from the design spec. `ipintel` refreshes MaxMind, Apple Private Relay, Tor and datacenter/VPN lists in the background with backoff. `visitor` and `store` (pgx + goose migrations, advisory locks) resolve visitor ids and record events. `auth` handles API keys (`nzr_` prefix, SHA-256 at rest, optional origin scoping) and rate limiting with Redis or memory, failing open. `cmd/nazr` is the single binary: `serve`, `migrate`, `keys create|list|revoke|secret-rotate`, `signing rotate|list`, `lists refresh`, `version`. All configuration is `NAZR_*` environment variables (`internal/config`, documented in `docs/configuration.md`).
+HTTP/1.1 over TLS has no header order. `classify` (with `ua`) applies the rule table from the design spec. `ipintel` refreshes MaxMind, Apple Private Relay, Tor and datacenter/VPN lists in the background with backoff. `visitor` and `store` (pgx + goose migrations, advisory locks) resolve visitor ids and record events. `auth` handles API keys (`nzr_` prefix, SHA-256 at rest, optional origin scoping) and rate limiting with Redis or memory, failing open. `cmd/nazr` is the single binary: `serve`, `migrate`, `keys create|list|revoke|secret-rotate|purge`, `visitors delete`, `retention run`, `signing rotate|list`, `lists refresh`, `version`. Retention and deletion on request (`store/retention.go`, `store/deletion.go`, `POST /admin/keys/{id}/deletions`) follow `docs/superpowers/specs/2026-12-31-visitor-retention-and-deletion-design.md`: every writer of a `visitor_thumbmarks` row holds the advisory lock of its `(key, thumbmark)` pair, which is what keeps `thumbmark_counts` exact, and a deleted identifier goes into no log line, metric label, URL or audit row. All configuration is `NAZR_*` environment variables (`internal/config`, documented in `docs/configuration.md`).
 
 ### Deliberate stability choices
 

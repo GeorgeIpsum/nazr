@@ -1,6 +1,6 @@
 # Operations
 
-This document covers running a nazr deployment after the first start: backup, restore, upgrade, rollback, the metrics to watch, and the logs. The Compose commands assume the stack of [deploy-compose.md](deploy-compose.md), the AWS part the Terraform module of [deploy-aws.md](deploy-aws.md).
+This document covers running a nazr deployment after the first start: backup, restore, upgrade, rollback, retention and the deletion of a visitor's data, the metrics to watch, and the logs. The Compose commands assume the stack of [deploy-compose.md](deploy-compose.md), the AWS part the Terraform module of [deploy-aws.md](deploy-aws.md).
 
 ## What holds state
 
@@ -74,6 +74,8 @@ docker compose exec -T api /nazr signing list
 
 The key ids and the signing key ids must be the ones from before.
 
+**A restore brings deleted data back.** The dump holds every row as it was, so visitors that retention had pruned and visitors that were deleted on request are there again. After a restore, repeat every deletion made since the dump was taken, from your own record of the requests; see [After a restore](#after-a-restore).
+
 ### Upgrade
 
 1. Read the release notes of every release between your version and the new one.
@@ -97,6 +99,8 @@ The key ids and the signing key ids must be the ones from before.
    ```
 
    `version` must be the new one, and `nazr migrate` prints the schema version.
+
+On a large database, run the migrations as their own step before the new version serves; see [Migrate first on a large database](#migrate-first-on-a-large-database).
 
 The single API container is replaced, so there is a short interruption while it restarts and migrates.
 
@@ -165,9 +169,195 @@ Neither path is automated by the module. Rehearse the one you choose before you 
 
 During the rolling deployment the tasks of the earlier version keep serving against the migrated schema until they are replaced. The circuit breaker rolls back tasks only, never the schema.
 
+Two consequences for the release that adds retention and deletion are under [Migrate first on a large database](#migrate-first-on-a-large-database) and [During a rolling deployment](#during-a-rolling-deployment). A restored snapshot brings deleted data back like a restored dump does; see [After a restore](#after-a-restore).
+
 ### Rollback
 
 Setting `image` back and applying starts the earlier version against the migrated schema, which is not supported (see [Migrations](#migrations)). A full rollback is the earlier image together with the snapshot taken before the upgrade, restored as described above.
+
+## Retention and deletion
+
+nazr stores identifiers of browsers and devices: visitor ids, thumbmarks, device hashes, client addresses and their hashes. This section says how long each is kept, how to delete what is held about one visitor, and what a deletion does not reach.
+
+### What is pruned, and when
+
+Every `nazr serve` process runs the retention job once at start and then every hour. One replica prunes at a time: a run takes a PostgreSQL advisory lock, and a replica that finds it taken skips that run. The job deletes in short batches and needs no downtime.
+
+| Data | Deleted when | Setting |
+|---|---|---|
+| Events (`events`) and widget reports (`widget_reports`) | The row is older than the setting | `NAZR_EVENT_RETENTION`, default `2160h`; `0` keeps them forever |
+| Stored `/log` bodies (`client_logs`) | The row is older than the setting | `NAZR_LOG_RETENTION`; unset stores none |
+| Frame visitors (`widget_visitors`) and their device hashes | No token was issued for the visitor within the window. A frame visitor that keeps returning also loses each device hash it has not shown within the window | `NAZR_VISITOR_MATCH_WINDOW`, default `720h`; cannot be switched off |
+| Page visitors (`visitors`) and their thumbmark rows (`visitor_thumbmarks`, `thumbmark_counts`) | **Never, by default.** With the setting: a thumbmark row not seen for that long is deleted, and a visitor not seen for that long with no thumbmark row left is deleted | `NAZR_VISITOR_RETENTION`, default `0` |
+| Signing keys | 24 hours after they were retired | none |
+| UA and JA4 observations (`ua_ja4_observations`) | Never | none |
+| Deletion audit rows (`deletion_log`) | Never | none |
+
+- **"Seen" for a page visitor means a `/thumbmark` call** that resolved to it. A `/beacon`, a `/log` or a widget report does not keep a page visitor alive.
+- **Set `NAZR_VISITOR_RETENTION`.** The default keeps every page visitor for as long as its key exists, so that an upgrade deletes nothing you did not choose to delete. Choose a value and set it. It must be at least `NAZR_VISITOR_MATCH_WINDOW`, or startup stops with an error.
+- Between the match window and the visitor retention, a visitor is found only by the id its browser stored. After it, the stored id names nothing and the browser becomes a new visitor with a new `visitorId`.
+- With visitor retention on, `uniqueness.visitors_total` counts the visitors seen within it and `visitors_sharing` the visitors that showed the thumbmark within it. Both can go down, where without it they only go up.
+- **Visitor retention deletes no event.** An event can outlive its visitor. With `NAZR_EVENT_RETENTION=0`, events keep the ids of pruned visitors forever, and `serve` logs a warning at start.
+- A widget report keeps the `visitor_id` and `device_hash` of a pruned frame visitor until the report itself is pruned under `NAZR_EVENT_RETENTION`.
+- **`ua_ja4_observations` is an aggregate.** It counts `(JA4, UA family)` pairs over all traffic and holds no key, no visitor id and no address. It grows by one row per distinct pair, is never pruned, and a deletion does not change it.
+- `deletion_log` holds no identifier of a visitor (see [the audit row](#the-audit-row)).
+- Deleted rows are reclaimed by autovacuum. Disk space is not necessarily returned to the operating system.
+- nazr takes session-level advisory locks, for this job and for migrations. A connection pooler in transaction mode between nazr and PostgreSQL breaks both.
+
+The job logs `retention pruned rows` with the count per table when it deleted something, and reports every run in the [metrics](#reference).
+
+### Switching visitor retention on
+
+The first run after `NAZR_VISITOR_RETENTION` is set deletes the whole backlog, and the only way back is a restore. Look before you switch it on:
+
+```bash
+cd deploy/compose
+docker compose exec -T -e NAZR_VISITOR_RETENTION=2160h api /nazr retention run --dry-run
+```
+
+```text
+dry run: nothing was deleted; a run would delete
+  events              0      NAZR_EVENT_RETENTION=2160h0m0s
+  widget_reports      0      NAZR_EVENT_RETENTION=2160h0m0s
+  client_logs         0      NAZR_LOG_RETENTION is off
+  widget_visitors     12     NAZR_VISITOR_MATCH_WINDOW=720h0m0s
+  visitors            48211  NAZR_VISITOR_RETENTION=2160h0m0s
+  visitor_thumbmarks  61530  NAZR_VISITOR_RETENTION=2160h0m0s
+```
+
+`nazr retention run` reads the retention variables from its own environment, which is why the example passes the value with `-e`. Without `--dry-run` it is one run of the same job in the foreground, under the same lock: it exits with status 1 and the word `skipped` when a server is pruning at that moment.
+
+Then set the variable for the service and restart. The backlog is deleted in the background. The job logs `retention is pruning visitors` once per 100 000 deleted visitors. A server's run spends at most 30 minutes on page visitors and continues where it stopped at the next hourly run, so retention can be late by the length of a pass and is never wrong. While a batch of thumbmark rows is open, a `/thumbmark` request with one of its thumbmarks waits for it; a batch is at most 256 rows. On a developer machine a pass over one million visitors with nothing to delete took 0.6 seconds and one that deletes half of them 24 seconds; over ten million, 6.5 seconds and 8 minutes. With 16 clients on one million visitors, the slowest request during such a pass took 244 ms and none failed.
+
+### Deleting one visitor's data
+
+A deletion removes everything nazr stores about the visitors that one identifier names, under one API key. It cannot be undone. There is no soft delete and no grace time.
+
+**What you need from the consumer:** the key's id (`nazr keys list`; the id, not the key) and one of four identifiers.
+
+| Identifier | Flag | Format | Where the consumer has it |
+|---|---|---|---|
+| Page visitor id | `--visitor` | 26-character ULID | `visitorId` in the `/thumbmark` response; the browser's `localStorage`; `correlation.page_visitor_id` from siteverify |
+| Thumbmark | `--thumbmark` | 32 lowercase hexadecimal characters | `thumbmark` in the `/thumbmark` response; `correlation.page_thumbmark` from siteverify |
+| Frame visitor id | `--frame-visitor` | 26-character ULID | The token's `vid`; `visitor_id` from the report and from siteverify |
+| Device hash | `--device-hash` | 32 lowercase hexadecimal characters | The token's `fp`; `fingerprint` from the report and from siteverify |
+
+The same browser under another key has other ids. Delete there separately. nazr cannot delete by client address, by request id, by a token's `jti`, or by a `metadata` or `bind` value.
+
+**Step by step**, for a request that names a page visitor id:
+
+1. Record the request in your own system. nazr's audit row holds no identifier, so your record is the only place that links the person to the deletion.
+2. Dry run. A value of `-` is read from standard input, so that the identifier is in no shell history and no process list:
+
+   ```bash
+   cd deploy/compose
+   echo 01KDZ3M8Q2X7W5T9R4B6N0PCAV | docker compose exec -T api /nazr visitors delete \
+     --key 7b0e5a52-3d0c-4d5e-9d0a-0c4a0f3f8a11 --visitor - --dry-run
+   ```
+
+   ```text
+   dry run: nothing was deleted; a run would delete
+     visitors               1
+     visitor_thumbmarks     2
+     events                 41
+     widget_visitors        0
+     widget_visitor_hashes  0
+     widget_reports         0
+     client_logs            0
+   linked: 0 page visitors, 1 frame visitors
+   ```
+
+3. Decide about `linked`. A page visitor and a frame visitor of one browser share no identifier. Their one link is the widget's challenge id, when the page sent it as `nonce` with `/thumbmark`. `linked` counts the visitors of the other kind reached that way. `--follow-nonce` deletes them too. It is off by default because the page supplies the nonce and nazr does not verify that it came from the same browser: following it can reach a visitor that a page chose to name. Otherwise ask the consumer for the frame-side identifier (`vid` or `fp`) and delete it as its own request.
+4. Run it without `--dry-run`. The output ends with `deletion id: <ULID>`. Store that id with your record of the request.
+5. If the person's data may be under other keys, repeat there.
+
+Exit status: `0` done, also when nothing matched (deleting twice is not an error); `1` an error; `2` a usage error; `3` refused by the guard below. `--json` prints the object of the [admin route](protocol.md#deleting-a-visitors-data).
+
+**A thumbmark or a device hash can be shared** by identical devices. A deletion by one of them removes each selected visitor whole, with all its thumbmarks and events, not only the rows that carry the value. So it is guarded: if the value selects more than `--max-visitors` visitors (default 1), the command deletes nothing, says how many it selected and exits with status 3. Look at `--dry-run --max-visitors <n>`, then run with that value if these are the visitors you mean. One device can be several visitors, for example after it cleared its storage and returned later than the match window, so a refusal does not by itself mean that other people share the value.
+
+**A visitor that retention already pruned is still found**, through the events or widget reports that carry its id. A report that earned no token names no visitor and is found only by its device hash.
+
+**Stored `/log` bodies.** When `NAZR_LOG_RETENTION` is set, a page-side deletion also deletes the log rows whose `thumbmark` is one of the deleted visitors' thumbmarks, under the key and among the rows stored without a key (the nazr client sends no key with `/log`). A log stored after the deletion started stays until `NAZR_LOG_RETENTION` removes it.
+
+**From a backend.** `POST /admin/keys/{id}/deletions` does the same for one visitor with the admin token; see [protocol.md](protocol.md#deleting-a-visitors-data). It works for at most 20 seconds per request and answers `"complete": false` when it needs another one.
+
+#### Repeating an interrupted deletion
+
+A deletion works in batches and deletes the rows that carry the identifier last. Run the same command again after an interrupt, an error, `the visitor is being visited, run again`, or `"complete": false` from the route: it finds what is left.
+
+- Only a run that reaches its end writes the audit row and prints a deletion id. If a run was interrupted after its last batch and before the audit row, the repeat matches nothing and that deletion has no audit row. Your own record is what remains.
+- A repeated deletion by thumbmark or device hash selects whatever holds the value at that time. If the same or an identical device has visited since, its new visitor is selected as well, and the guard may then refuse at the default of 1.
+- With `--follow-nonce`, a deletion that is interrupted and not repeated before another deletion removes the other end of the link leaves the linked visitor in place, with part of its events or reports gone. Delete it by its own id.
+
+#### The audit row
+
+A completed deletion or key purge leaves one row in `deletion_log`, and the process logs one line, `visitor data deleted`, with the same fields: the `deletion_id`, the key id, the kind (`visitor`, `thumbmark`, `frame_visitor`, `device_hash` or `key_purge`), the actor (`cli` or `admin`), whether the nonce link was followed, the count per table, and for the route its `X-Request-Id`.
+
+```bash
+docker compose exec -T postgres psql -U nazr -c \
+  "SELECT id, api_key_id, kind, actor, follow_nonce, counts, created_at FROM deletion_log ORDER BY created_at DESC LIMIT 20"
+```
+
+The row holds no identifier, no hash of one and no visitor id. It shows that a deletion of a kind ran under a key at a time and how many rows it removed; it cannot show which visitor it was. A dry run, a refusal, a request that matched nothing and an interrupted run write none. Retention writes none either: it is in the metrics and the log. A deletion made with the command is in no replica's metrics, because it ran in another process.
+
+### Purging a key
+
+`nazr keys purge <key-id>` deletes all visitor-linked data of one key: its events, widget reports, frame visitors, page visitors, thumbmark rows and the `/log` bodies stored with the key. Logs stored without a key cannot be attributed and stay until `NAZR_LOG_RETENTION` removes them. The key's row stays, and `nazr keys revoke` deletes no data at all.
+
+```bash
+docker compose exec -T api /nazr keys purge 7b0e5a52-3d0c-4d5e-9d0a-0c4a0f3f8a11 --dry-run
+docker compose exec -T api /nazr keys revoke 7b0e5a52-3d0c-4d5e-9d0a-0c4a0f3f8a11
+sleep 120
+docker compose exec -T api /nazr keys purge 7b0e5a52-3d0c-4d5e-9d0a-0c4a0f3f8a11 --delete-key
+```
+
+- The key may be live while it is purged. Rows created during the purge are deleted if a later batch sees them and stay otherwise. **To purge to empty, revoke the key first and wait two minutes:** a revoked key can still be served from a key cache for that long.
+- `--delete-key` also deletes the key's row, with its label, prefix and origins, after the data. It is refused, with nothing deleted, unless the key was revoked at least two minutes ago.
+- A purge runs for as long as the key has data, so it has no admin route. It stops on an interrupt and can be run again. On a developer machine a key with two million rows (227 000 visitors, 621 000 events, 660 000 widget reports and the rest) was purged in 22 seconds; a key with tens of millions has not been measured. The `/log` bodies are found by a table scan.
+- The audit row of a purge has the kind `key_purge` and outlives the key.
+
+### What a deletion does not reach
+
+Deletion is not opt-out. The browser is recorded again from its next visit. Nothing in nazr stops a deleted browser from being recorded: opting a person out is the host page's job, which is to not load the client for them.
+
+- **The next visit.** The browser still sends its stored `visitorId`. It names nothing, so the browser becomes a new visitor: a new `visitorId` and `visitor.isNew: true`. The frame still sends its ticket, which names a visitor that no longer exists: the token carries a new `vid` with `vsrc: "new"`. An id is never reused, and nothing inside nazr links the new visitor to the deleted one. The thumbmark and the device hash are the same values as before, because they are computed from the browser. A consumer that stored the old thumbmark can still recognise the device; that is the consumer's data.
+- **The browser's storage.** The page visitor id and the cached API response stay in the host origin's `localStorage` until the next `/thumbmark` response replaces them, and the continuity ticket stays in the frame's storage until the next ticket replaces it or it expires after `NAZR_VISITOR_MATCH_WINDOW`. nazr cannot reach either. Clearing the host origin's storage is the host page's code.
+- **A response in flight.** A `/thumbmark` request that was being answered while the deletion ran can still return the old `visitorId`. Its event is not stored, and the id names nothing at the next call.
+- **Widget tokens already issued.** A token cannot be recalled. Offline verification with the JWKS accepts a token of a deleted frame visitor, with its `fp` and `vid`, until its `exp`: at most `NAZR_WIDGET_TOKEN_TTL`, 5 minutes by default and never more than an hour. Siteverify refuses it at once with `invalid-token`, because its report row is gone.
+- **Backups.** See [After a restore](#after-a-restore).
+- **The process logs.** The request log holds `request_id`, which on `/thumbmark` is the event's id, and the client address in the form `NAZR_ACCESS_LOG_IP` selects. A deletion does not reach lines already written; see [the request log](#the-request-log).
+- **Rate limit counters** in Redis or memory, keyed by client address for `/beacon` and `/log`. They expire within 60 seconds.
+- **`ua_ja4_observations`**, which no row links to a visitor, and `api_keys.last_used_at`, a timestamp per key.
+- **Rows under another API key**, apart from the `/log` bodies described above.
+- **Whatever the consumer stored**: the ids, thumbmarks and tokens it received.
+
+#### After a restore
+
+A dump or snapshot taken before a deletion still holds the deleted rows, and visitors that retention had pruned. Restoring it brings them back.
+
+- After a restore, repeat every deletion made since the backup was taken, from your own record of requests. nazr's audit rows cannot serve for that: they are restored to their old state with everything else, and they hold no identifier.
+- Retention needs nothing: the next hourly run prunes again.
+- Backups age out under your own schedule: the dumps you delete, or `db_backup_retention_days` (7 by default) in the Terraform module. Until then they hold the deleted data. Say so where you document your retention.
+
+### Upgrading to the release that adds this
+
+#### Migrate first on a large database
+
+That release adds three indexes, two of them on `widget_reports`, and builds them without blocking writes (`CREATE INDEX CONCURRENTLY`). On a large `widget_reports` the builds can take longer than the five minutes a starting replica waits for the migration lock, and a health check that kills the migrating task in the middle of a build leaves an invalid index behind. On a developer machine both migrations took 2 seconds on a table of one million reports while the previous release was writing to it. Larger tables have not been measured.
+
+So on a large database, run the migrations as their own step before the new version is rolled out:
+
+```bash
+docker run --rm -e NAZR_DATABASE_URL='postgres://...' ghcr.io/georgeipsum/nazr:<new tag> migrate
+```
+
+The migrations only add a table and indexes, so the tasks of the earlier version keep working against the migrated schema. An interrupted build is repaired by running `nazr migrate` again: the migration drops each index before it builds it.
+
+The three commands refuse to run, before they delete anything, when the schema is older than these migrations, for example with `NAZR_AUTO_MIGRATE=false` and no `nazr migrate`.
+
+#### During a rolling deployment
+
+While tasks of both versions run, the old ones can still store an event for a visitor that a deletion has just removed, and they answer 503 where the new ones retry. A deletion is exact once every task is on the new version. **Switch on `NAZR_VISITOR_RETENTION` and run deletions after the rollout has finished.** The uniqueness counts stay exact during the rollout either way.
 
 ## Metrics
 
@@ -193,6 +383,12 @@ The request metrics cover the public listener only. Requests to the plain-HTTP r
 | `nazr_rate_limiter_errors_total` | counter | none | Rate limiter failures. The request is allowed (nazr fails open), so limits are not enforced while this rises |
 | `nazr_store_errors_total` | counter | `op` | Store failures that did not fail the request: the request was answered and the write or lookup was lost |
 | `nazr_list_stale` | gauge | `source` | `1` when an intelligence source is not loaded or its last refresh failed, else `0` |
+| `nazr_retention_runs_total` | counter | `result` | Runs of the [retention job](#what-is-pruned-and-when) in this replica |
+| `nazr_retention_deleted_rows_total` | counter | `table` | Rows deleted by retention. The rows of a run that failed part of the way are counted too |
+| `nazr_retention_last_success_timestamp_seconds` | gauge | none | Unix time of the last retention run that ended `ok` in this replica; `0` before the first |
+| `nazr_retention_last_duration_seconds` | gauge | none | Duration of that run |
+| `nazr_deletion_requests_total` | counter | `kind`, `result` | Requests to `POST /admin/keys/{id}/deletions` |
+| `nazr_deletion_deleted_rows_total` | counter | `table` | Rows deleted by those requests |
 
 The registry also has the standard Go runtime and process collectors (`go_*`, `process_*`).
 
@@ -202,6 +398,9 @@ Label values:
 - `kind` is `tls` or `h2` when nazr's own ClientHello or HTTP/2 capture failed, and `edge_ja4`, `edge_ja3`, `edge_order`, `edge_addr` or `edge_tls` for an edge value that failed validation in proxied mode. See [connection modes](protocol.md#connection-modes-and-fingerprint-capture).
 - `trusted` is `true`, `false` or `unchecked`; `source` of `nazr_edge_header_order_total` is `edge`, `sniffed` or `fallback`. What they mean and what to expect is in [deploy-proxied.md](deploy-proxied.md).
 - `op` is one of `touch_key`, `insert_event`, `dominant_canvas_probe`, `ua_ja4_families`, `has_recent_event`, `record_ua_ja4`, `log_key_lookup`, `insert_client_log`, `insert_widget_report`, `resolve_widget_visitor`, `upgrade_widget_report` and `widget_report_correlation`. A store failure that fails the request is not counted here: it is a 503 in `nazr_requests_total`.
+- `result` of `nazr_retention_runs_total` is `ok`, `error`, or `skipped` when another replica held the retention lock. A run that stopped at its time budget is `ok`. With several replicas only the one that held the lock moves the success timestamp, so alert on the newest timestamp across replicas.
+- `table` of `nazr_retention_deleted_rows_total` is `events`, `widget_reports`, `client_logs`, `widget_visitors`, `visitors` or `visitor_thumbmarks`. `table` of `nazr_deletion_deleted_rows_total` is one of the seven tables in the route's `deleted` object.
+- `kind` of `nazr_deletion_requests_total` is `visitor`, `thumbmark`, `frame_visitor` or `device_hash`; `result` is `ok`, `dry_run`, `no_match`, `refused` (the `max_visitors` guard), `incomplete` (the 20-second budget ran out) or `error`. A request whose `kind` is none of the four is a 400 and is counted in `nazr_requests_total` only, so a value from a request body never becomes a label. A deletion or purge made with the command line runs in another process and is in no replica's metrics; it is in `deletion_log`.
 - `source` of `nazr_list_stale` is a source name as `/readyz` reports it, for example `tor`, `apple`, `datacenter`, `datacenter-2`, `vpn`, `vpn-2`, `GeoLite2-City`, `GeoLite2-ASN` and `ja4db`. A source that is disabled or not configured reports `1` permanently: `ja4db` without `NAZR_JA4DB_URL`, the GeoLite2 editions without MaxMind credentials, and anything named in `NAZR_LISTS_DISABLE`.
 
 ### Example scrape configuration and alerts
@@ -231,6 +430,7 @@ The rules, with thresholds that are starting points and not measured values:
 | `NazrRateLimiterErrors` | The rate limiter returned errors in the last 5 minutes, so limits are not enforced |
 | `NazrStoreErrors` | An `op` of `nazr_store_errors_total` rose in the last 10 minutes |
 | `NazrSlowThumbmark` | The 99th percentile of `/thumbmark` latency is above 1 second for 10 minutes |
+| `NazrRetentionStale` | The newest successful retention run across all replicas is more than three hours old. The job runs hourly, so nothing has been pruned for at least two runs. A first run that deletes a large backlog can take longer than that and fires it once |
 
 For proxied mode, add rules on `nazr_edge_requests_total{trusted="false"}` and on the `edge_*` kinds as described in [deploy-proxied.md](deploy-proxied.md).
 

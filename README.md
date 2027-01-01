@@ -62,6 +62,7 @@ The API is at `https://localhost` with a self-signed certificate (use `curl -k`)
 - [docs/signals.md](docs/signals.md): components, classification table, IP list sources
 - [docs/configuration.md](docs/configuration.md): every `NAZR_*` variable
 - [docs/operations.md](docs/operations.md): backup, restore, upgrade, rollback, metrics and example alert rules
+- [Retention and deletion](docs/operations.md#retention-and-deletion): how long visitors are kept (`NAZR_VISITOR_RETENTION`), and deleting one visitor's data or a key's data on request
 
 ## Signal status
 
