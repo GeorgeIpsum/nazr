@@ -62,7 +62,16 @@ func (s *Store) CreateVisitor(ctx context.Context, keyID, id string, now time.Ti
 // RecordVisit bumps the visitor, upserts its thumbmark row and recomputes the
 // thumbmark's distinct-visitor count, all in one transaction. It returns the
 // number of visitors sharing the thumbmark and the visitor total under the key
-// (api_keys.visitor_count).
+// (api_keys.visitor_count). A visitor that does not exist under the key, for
+// example one that retention or a deletion removed since it was looked up,
+// returns ErrNotFound.
+//
+// Every writer of a visitor_thumbmarks row holds the advisory lock taken
+// here for its (key, thumbmark) pair: this function, the retention sweep, a
+// deletion and a key purge (deleteThumbmarkRows). That is what keeps
+// thumbmark_counts exact. keyID must be the key's canonical text form
+// (api_keys.id::text), which is what the auth middleware passes, or the lock
+// key would differ from the one the deleters compute.
 func (s *Store) RecordVisit(ctx context.Context, keyID, visitorID, thumbmark string, now time.Time) (sharing, total int64, err error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -75,10 +84,13 @@ func (s *Store) RecordVisit(ctx context.Context, keyID, visitorID, thumbmark str
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1 || ':' || $2))`, keyID, thumbmark); err != nil {
 		return 0, 0, err
 	}
-	// Lock the visitor row to serialize concurrent visits of the same visitor.
+	// Lock the visitor row to serialize concurrent visits of the same visitor
+	// and to make a delete of it wait. FOR NO KEY UPDATE, not FOR UPDATE, so
+	// that the event insert of an earlier request of this visitor, which
+	// takes FOR KEY SHARE on the row (InsertEvent), does not wait for this.
 	var locked string
 	if err := tx.QueryRow(ctx,
-		`SELECT id FROM visitors WHERE id = $1 AND api_key_id = $2::uuid FOR UPDATE`,
+		`SELECT id FROM visitors WHERE id = $1 AND api_key_id = $2::uuid FOR NO KEY UPDATE`,
 		visitorID, keyID).Scan(&locked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, 0, ErrNotFound

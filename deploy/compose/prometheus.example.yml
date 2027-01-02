@@ -1,0 +1,20 @@
+# Example Prometheus configuration that scrapes the nazr compose stack and
+# loads alerts.example.yml. See docs/operations.md, section "Metrics".
+#
+# The target below is for a Prometheus container on the stack's own network
+# (compose.prometheus.example.yml). The compose stack makes nazr listen for
+# metrics on 0.0.0.0:9090 inside the container and publishes that port on the
+# host's loopback only. For a Prometheus on the host, the target is
+# "127.0.0.1:9090"; Prometheus itself also defaults to port 9090, so give one
+# of the two another port.
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - alerts.example.yml
+
+scrape_configs:
+  - job_name: nazr
+    static_configs:
+      - targets: ["api:9090"]

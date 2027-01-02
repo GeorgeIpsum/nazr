@@ -88,15 +88,18 @@ A consumer can supply its own canvas drawing routine through the client's `canva
 
 ### `h2_automation`
 
-The set holds three Akamai-format fingerprints (`settings|window_update|priorities|pseudo_header_order`):
+The set holds six Akamai-format fingerprints (`settings|window_update|priorities|pseudo_header_order`):
 
 | Client | Fingerprint | Source |
 |---|---|---|
 | Go `net/http` (x/net/http2 defaults) | `2:0;4:4194304;5:16384;6:10485760\|1073741824\|0\|a,m,p,s` | Observed in the `internal/conn` test `TestH2ClientGetsTLSAndH2` |
 | curl (nghttp2 defaults) | `3:100;4:10485760;2:0\|1048510465\|0\|m,p,a,s` | Taken from curl/nghttp2 documentation, not observed |
 | curl 8.x (nghttp2) | `3:100;4:10485760;2:0\|1048510465\|0\|m,s,a,p` | Observed from `curl --http2` against `nazr serve` in terminate mode |
+| Node.js 26.15.1 `fetch` (undici 8.14.1) | `2:0;4:262144\|458753\|0\|a,m,p,s` | Recorded on 2026-12-31 against `nazr serve` in terminate mode; capture in `apps/api/testdata/captures` |
+| Node.js 26.15.1 `node:http2`, `:method` then `:path` | `\|0\|0\|m,p,a,s` | Recorded on 2026-12-31, same setup; capture in `apps/api/testdata/captures` |
+| Node.js 26.15.1 `node:http2`, `:path` first | `\|0\|0\|p,m,a,s` | Recorded on 2026-12-31, same setup; capture in `apps/api/testdata/captures` |
 
-Treat the set as a heuristic: it is small, and a client that changes its HTTP/2 settings escapes it.
+Treat the set as a heuristic: it is small, and a client that changes its HTTP/2 settings escapes it. `node:http2` sends the caller's pseudo-headers in the caller's order, so only the two recorded orders are listed.
 
 ### `ua_tls_mismatch` and the JA4 corpus
 

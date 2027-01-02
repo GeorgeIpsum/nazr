@@ -46,6 +46,7 @@ type StoreAPI interface {
 	UpgradeWidgetReport(ctx context.Context, keyID, id, verdict string, interaction json.RawMessage, issuedAt *time.Time) (store.WidgetReport, error)
 	ResolveWidgetVisitor(ctx context.Context, in store.WidgetVisitorInput) (store.WidgetVisitor, error)
 	WidgetReportCorrelation(ctx context.Context, keyID, id string, window time.Duration) (store.WidgetCorrelation, error)
+	DeleteVisitorData(ctx context.Context, req store.DeleteRequest) (store.DeletionResult, error)
 }
 
 // IntelAPI is the subset of *ipintel.Service the server uses.
@@ -99,16 +100,22 @@ func New(d Deps) http.Handler {
 	if d.Rand == nil {
 		d.Rand = rand.Float64
 	}
+	// Every limiter call, the auth middleware's included, goes through the
+	// counting wrapper.
+	d.Limiter = countLimiter(d.Limiter)
+	keys := countingResolver{d.Store}
 	setStatusSource(d.Intel)
 	s := &server{Deps: d, edgeCfg: newEdgeConfig(d.Cfg)}
 	mux := http.NewServeMux()
 
-	authMW := auth.Middleware(d.Store, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache)
+	// The request log names a key for a request the middleware then refuses
+	// (noteKey), and the middleware's own lines go through the server's logger.
+	authMW := auth.MiddlewareOpts(keys, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache, auth.MiddlewareOptions{OnKey: noteKey, Logger: d.Logger})
 	thumb := s.globalCORS(s.bodyLimit(authMW(s.keyCORS(http.HandlerFunc(s.handleThumbmark)))))
 	mux.Handle("POST /thumbmark", s.route("thumbmark", thumb))
 	mux.Handle("OPTIONS /thumbmark", s.route("preflight", http.HandlerFunc(s.preflight)))
 	// The widget frame runs on nazr's own origin, so origin scoping is skipped.
-	reportMW := auth.MiddlewareOpts(d.Store, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache, auth.MiddlewareOptions{SkipOrigin: true})
+	reportMW := auth.MiddlewareOpts(keys, d.Limiter, d.Cfg.DefaultRateLimit, d.KeyCache, auth.MiddlewareOptions{SkipOrigin: true, OnKey: noteKey, Logger: d.Logger})
 	mux.Handle("POST /widget/report", s.route("widget_report", s.bodyLimit(reportMW(http.HandlerFunc(s.handleWidgetReport)))))
 	mux.Handle("POST /widget/interact", s.route("widget_interact", s.bodyLimit(reportMW(http.HandlerFunc(s.handleInteract)))))
 	mux.Handle("POST /beacon", s.route("beacon", s.globalCORS(http.HandlerFunc(s.handleBeacon))))
@@ -127,6 +134,9 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET /admin/keys/{id}/canvas-probe", s.route("admin", admin(http.HandlerFunc(s.handleCanvasProbeReport))))
 	mux.Handle("GET /admin/keys/{id}/widget", s.route("admin", admin(http.HandlerFunc(s.handleWidgetSummary))))
 	mux.Handle("POST /admin/keys/{id}/secret", s.route("admin", admin(http.HandlerFunc(s.handleRotateSecret))))
+	// One visitor's data. A key purge has no route: it runs for as long as
+	// the key has data (nazr keys purge).
+	mux.Handle("POST /admin/keys/{id}/deletions", s.route("admin", admin(http.HandlerFunc(s.handleDeleteVisitorData))))
 
 	if d.Signing != nil {
 		mux.Handle("GET /widget/v1/jwks.json", s.route("widget_jwks", s.globalCORS(http.HandlerFunc(s.handleWidgetJWKS))))
@@ -149,15 +159,33 @@ func New(d Deps) http.Handler {
 	}
 	mux.Handle("GET /{$}", s.route("root", s.globalCORS(http.HandlerFunc(s.handleRoot))))
 	mux.Handle("/", s.route("not_found", http.HandlerFunc(notFound)))
-	return mux
+	// The request id and the request log wrap the mux and not each route: the
+	// mux answers some requests itself (a redirect to a clean path, a request
+	// target "*", a CONNECT), and those get an id and a line too.
+	var h http.Handler = mux
+	if accessLogOn(d.Cfg) {
+		h = s.accessLog(h)
+	}
+	return s.requestID(h)
+}
+
+// accessLogOn reports whether the request log is installed. An empty value,
+// which a zero Config has, is off.
+func accessLogOn(cfg config.Config) bool {
+	return cfg.AccessLog == "all" || cfg.AccessLog == "errors"
 }
 
 // route applies the per-request chain shared by every route:
-// recover -> request ID -> header order -> edge -> metrics.
+// recover -> header order -> edge -> metrics, and gives the request log the
+// route's name. The request ID is set outside the mux (New).
 // The edge runs after the header order because OrderFor matches the queued
 // capture against r.Header, and the edge deletes the secret header from it.
 func (s *server) route(name string, h http.Handler) http.Handler {
-	return s.recoverer(s.requestID(headerOrder(s.edge(withMetrics(name, h)))))
+	chain := s.recoverer(headerOrder(s.edge(withMetrics(name, h))))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		noteRoute(r, name)
+		chain.ServeHTTP(w, r)
+	})
 }
 
 type orderKey struct{}
@@ -211,6 +239,7 @@ func (s *server) recoverer(next http.Handler) http.Handler {
 			if p == http.ErrAbortHandler {
 				panic(p)
 			}
+			notePanic(r)
 			s.Logger.Error("server: handler panic", "panic", p,
 				"request_id", w.Header().Get("X-Request-Id"), "method", r.Method, "path", r.URL.Path)
 			if rec.status == 0 {

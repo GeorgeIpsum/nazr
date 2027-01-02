@@ -9,8 +9,7 @@ import { promisify } from "node:util";
 import { EDGE_SECRET, EDGE_SECRET_HEADER, startFakeEdge } from "./fake-edge";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const apiDir = join(root, "apps/api");
-const bin = join(apiDir, "bin/nazr");
+const bin = join(root, "apps/api/bin/nazr");
 const compose = join(root, "deploy/compose/docker-compose.yml");
 const ENDPOINT = "https://127.0.0.1:8443";
 const PROXIED_ENDPOINT = "http://127.0.0.1:8445";
@@ -122,12 +121,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       dbUrl = DEFAULT_DB;
     }
 
-    if (!existsSync(bin)) {
-      execFileSync("go", ["build", "-o", "bin/nazr", "./cmd/nazr"], {
-        cwd: apiDir,
-        stdio: "inherit",
-      });
-    }
+    // Always, not only when bin/nazr is missing: a binary left from before a Go
+    // change would let the suite pass without testing the current code. Go's
+    // build cache makes this quick when nothing changed. The package script also
+    // sets the http2legacy tag, without which the h2 fingerprint is lost.
+    execFileSync("pnpm", ["--filter", "@nazr/api", "build"], { cwd: root, stdio: "inherit" });
 
     const cert = join(tmp, "cert.pem");
     const key = join(tmp, "key.pem");

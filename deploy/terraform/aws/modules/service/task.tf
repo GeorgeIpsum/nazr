@@ -4,7 +4,11 @@ locals {
   # image's VOLUME /data. /data only when it is the 65532-owned EFS mount.
   data_dir = var.data_dir != "" ? var.data_dir : (var.enable_efs_data ? "/data" : "/tmp/nazr")
 
-  environment = merge(
+  # ECS rejects a name that is both a plain variable and a secret, so a name in
+  # extra_secrets is delivered as the secret only.
+  environment = { for k, v in local.plain_environment : k => v if !contains(keys(var.extra_secrets), k) }
+
+  plain_environment = merge(
     {
       NAZR_TLS_MODE = "terminate"
       # Unprivileged ports: uid 65532 may not bind <1024 on Fargate. The NLB
@@ -31,6 +35,7 @@ locals {
       { name = "NAZR_MAXMIND_ACCOUNT_ID", valueFrom = "${var.maxmind_secret_arn}:account_id::" },
       { name = "NAZR_MAXMIND_LICENSE_KEY", valueFrom = "${var.maxmind_secret_arn}:license_key::" },
     ],
+    [for k in sort(keys(var.extra_secrets)) : { name = k, valueFrom = var.extra_secrets[k] }],
   )
 
   container = {

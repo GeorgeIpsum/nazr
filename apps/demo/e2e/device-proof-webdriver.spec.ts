@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { apiKey, endpoint } from "./helpers";
 
-// No launch option here: Playwright's Chromium then sets navigator.webdriver, which
-// classifies as a bot, so the server answers with a fingerprint and issues no token.
+// The stock `test`, which hides nothing: every Playwright browser then sets
+// navigator.webdriver, which classifies as a bot, so the server answers with a
+// fingerprint and issues no token.
 test("no verdict, no silence", async ({ page }) => {
   const q = new URLSearchParams({ key: apiKey(), endpoint: endpoint() });
   await page.goto(`/device-proof.html?${q}`);

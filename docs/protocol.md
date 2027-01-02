@@ -1,6 +1,6 @@
 # Wire protocol
 
-The nazr API is wire-compatible with the stock ThumbmarkJS client (v1.12.0) and with the fork in [`packages/thumbmark`](../packages/thumbmark/README.md). This document describes every public route. Signals and scoring are in [signals.md](signals.md); environment variables are in [configuration.md](configuration.md).
+The nazr API is wire-compatible with the stock ThumbmarkJS client (tested with v1.12.0 and v1.14.0) and with the fork in [`packages/thumbmark`](../packages/thumbmark/README.md). This document describes every public route. Signals and scoring are in [signals.md](signals.md); environment variables are in [configuration.md](configuration.md).
 
 All error responses share one shape:
 
@@ -8,7 +8,7 @@ All error responses share one shape:
 {"error": "origin_not_allowed", "message": "origin not allowed for this API key"}
 ```
 
-Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the same value is returned as `requestId` and stored as the event ID.
+Every response the handler writes carries an `X-Request-Id` header (a ULID). On `/thumbmark` the same value is returned as `requestId` and stored as the event ID, and it is the `request_id` of the request's line in the [request log](operations.md#logs). Two kinds of response have no id, because Go's `net/http` writes them before the handler is called: the `200` for `OPTIONS *`, and the errors for a request that does not parse or whose headers are too large.
 
 ## Routes
 
@@ -24,6 +24,8 @@ Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the sa
 | `POST /admin/keys` | admin token | 201 | Create a key |
 | `DELETE /admin/keys/{id}` | admin token | 204 | Revoke a key |
 | `POST /admin/keys/{id}/secret` | admin token | 200 | Replace a key's siteverify secret; the new one is returned once |
+| `POST /admin/keys/{id}/deletions` | admin token | 200 | Delete everything stored about one visitor of a key; the identifier is in the body; see [Deleting a visitor's data](#deleting-a-visitors-data) |
+| `GET /admin/keys/{id}/canvas-probe` | admin token | 200 | Canvas-probe entropy report for a key; 404 `not_found` for an id that is not a UUID; see [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report) |
 | `GET /widget/v1/loader.js` | none | 200 | Widget loader script; only when the widget assets are present |
 | `GET /widget/v1/frame?k=&b=` | key in `k` | 200 | Widget frame document with a fresh challenge, bound to the optional value in `b`; 400 `bad_request` for an invalid `b` or query string, 403 for an unknown or revoked key, 503 `store_unavailable` when the key store is unreachable, 503 `signing_unavailable` when there is no signing key; only when the assets are present |
 | `GET /widget/v1/frame.<hash>.js` | none | 200 | Content-hashed frame bundle; only when the assets are present |
@@ -38,6 +40,14 @@ Every response carries an `X-Request-Id` header (a ULID). On `/thumbmark` the sa
 | `GET /metrics` | none | 200 | Prometheus; served on `NAZR_METRICS_ADDR` (default `127.0.0.1:9090`), not the public listener |
 
 A path or method that is not in this table, including the wrong method on a known path (for example `GET /thumbmark`), returns a JSON 404: `{"error":"not_found","message":"not found"}`.
+
+Three kinds of request are answered by the router itself and never reach a route. They get no JSON body:
+
+- A path that is not clean (`//thumbmark`, `/a/../thumbmark`, `/healthz/.`), whatever the method, gets `307` to the clean path, with the query string kept. `GET /demo` gets `307` to `/demo/` when the demo is served.
+- A request target `*` with a method other than `OPTIONS` gets `400`.
+- `CONNECT` gets `405`.
+
+These answers carry `X-Request-Id`. They are logged under the route name `unrouted` and are not counted in `nazr_requests_total`.
 
 ## `POST /thumbmark`
 
@@ -64,6 +74,8 @@ Request body (see [`apps/api/testdata/requests/stock-client-body.json`](../apps/
 `canvas_probe` is an optional top-level field, a sibling of `clientHash` and `path`, never inside `components`. It is a hex string of up to 64 bytes: the hash of the consumer's canvas-probe routine (see the [client README](../packages/thumbmark/README.md#canvas-probe)). It is never part of the thumbmark, and a malformed value is silently ignored (the request is not rejected with a 400). See [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report).
 
 `nonce` is an optional top-level string of 1 to 64 printable ASCII characters that ties this call to a widget report from the same visit (see [Widget](#widget)). It is stored on the event, never enters `components` or the thumbmark, and is not echoed in the response. An invalid value is treated as absent.
+
+Stock clients from v1.13.0 also send `observations`, a top-level object of raw environment probes (see [`stock-client-body-1.14.0.json`](../apps/api/testdata/requests/stock-client-body-1.14.0.json)). nazr ignores it: it is not validated, not stored, not logged and not returned, and it does not enter the thumbmark, so one browser gets the same thumbmark through v1.12.0 and v1.14.0. It counts toward `NAZR_BODY_LIMIT` like the rest of the body. The browser still collects the probes, and one of them adds advertising-named elements to the page to detect a content blocker. The fork does not collect or send observations.
 
 ### Example
 
@@ -157,11 +169,14 @@ There is no `info.country` because no geo source was loaded, and no `tls` or `h2
 | 403 | `unauthorized` | `x-api-key` missing, malformed, or unknown (admin routes: wrong token) |
 | 403 | `key_revoked` | The key has been revoked |
 | 403 | `origin_not_allowed` | `Origin` is not in the key's allowed origins |
-| 404 | `not_found` | Unknown path, wrong method on a known path, unknown key ID on revoke, admin routes when `NAZR_ADMIN_TOKEN` is unset |
+| 404 | `not_found` | Unknown path, wrong method on a known path, unknown key ID on revoke or on a deletion, admin routes when `NAZR_ADMIN_TOKEN` is unset |
+| 409 | `too_many_visitors` | `POST /admin/keys/{id}/deletions` only: the thumbmark or device hash selects more visitors than `max_visitors`; the body also has `matched_visitors` |
 | 413 | `payload_too_large` | Body exceeds `NAZR_BODY_LIMIT` (default 256 KiB) |
 | 429 | `rate_limited` | Per-key (or per-IP for `/beacon`) limit exceeded; `Retry-After` is in seconds |
 | 500 | `internal` | Recovered panic |
 | 503 | `store_unavailable` | Database unreachable; `Retry-After: 2` |
+
+The per-key limit is one counter per key and per clock minute, shared by `/thumbmark`, `/widget/report`, `/widget/interact` and `siteverify`. There is no limit per client address on these routes. The API key is public: it is in the page and in the widget frame's URL. One client that holds it can therefore spend the key's whole budget, and every other visitor and the host's `siteverify` calls then get 429 until the minute ends. A key with `allowed_origins` does not prevent this, because a client outside a browser can send any `Origin`. What an operator can do today is allow a higher rate and put a per-address rate limit in front of nazr, at an edge or a firewall. The rate of a key is its `rate_limit_per_minute`, which is set when the key is created and cannot be changed afterwards, or `NAZR_DEFAULT_RATE_LIMIT` for a key that has none. A higher rate only raises what an attacker must send.
 
 Example error (same request from `Origin: https://evil.test`):
 
@@ -416,6 +431,18 @@ Details and limits:
 - `NAZR_HTTP_ADDR` is used only in `terminate` mode: it serves ACME HTTP-01 challenges and answers everything else with a 308 redirect to HTTPS. Set it to `off` to run without it.
 - Signals: `SIGHUP` reloads file-based certificates (`NAZR_TLS_CERT_FILE` and `NAZR_TLS_KEY_FILE`), which are also re-read every 12 hours; a failed reload keeps the previous certificate. In every other configuration `SIGHUP` is ignored. `SIGINT` and `SIGTERM` drain connections for up to 15 seconds.
 
+## PROXY protocol
+
+`NAZR_PROXY_PROTOCOL=true` makes the public listener (`NAZR_LISTEN_ADDR`) read a PROXY protocol v2 header at the start of every connection, in every TLS mode, and use the source address and port in it as the connection's address. It is off by default, and no deployment in this repository sets it: the Compose stack takes direct connections and the Terraform module preserves client addresses at the NLB.
+
+- **Trust rule.** nazr does not check who sent the header. Any peer that can open a connection to the listener can claim any client address. With the setting on, only the load balancer may be able to reach the listener; enforce that with a firewall or a security group.
+- **Every connection needs the header.** A connection that does not start with a valid v2 header is closed before the TLS handshake or the first request is read. That includes health checks, so the balancer's health checks must send the header too, and a client that connects directly gets no answer.
+- **Version 2 only.** The text header of version 1 is rejected like any other invalid header.
+- **`LOCAL` and other families.** For a `LOCAL` command, which a proxy uses for its own health checks, and for an address family other than IPv4 or IPv6, the socket address stands.
+- **Other listeners.** The plain-HTTP listener (`NAZR_HTTP_ADDR`) and the metrics listener do not read the header.
+- **Fingerprints.** The header is consumed before the ClientHello, so JA4, the HTTP/2 fingerprint and the header order are captured as without it, provided the balancer forwards the TCP stream unchanged.
+- **Proxied mode.** The edge check uses the socket peer and never the address from the header; see [connection modes](#connection-modes-and-fingerprint-capture).
+
 ## Operational routes
 
 `GET /healthz` returns `ok` while the process is up.
@@ -444,7 +471,10 @@ Requires `Authorization: Bearer <NAZR_ADMIN_TOKEN>`. When the token is unset the
 | `GET /admin/keys` | 200, array of keys. Each has `secret_prefix`, the first 8 characters of the siteverify secret (empty for a key created before Phase 2a); never the secret or key themselves |
 | `POST /admin/keys` body `{"label": "site", "allowed_origins": ["https://example.com"], "rate_limit_per_minute": 120}` | 201, key object including `key`, the plaintext, shown once. `label` is required. Each `allowed_origins` entry must be `*` or `scheme://host[:port]` (the host may start with `*.` and may not contain `;`, `,` or `'`, which would split the widget frame's `frame-ancestors` list); anything else is a 400 `bad_request` naming the entry. The object also includes `secret` (`nzs_...`), the key's siteverify secret, shown once, and `secret_prefix` |
 | `POST /admin/keys/{id}/secret` | 200 `{"id": "<id>", "secret": "nzs_..."}`: a new siteverify secret, shown once. The old one stops working immediately. 404 `not_found` for an unknown id |
-| `DELETE /admin/keys/{id}` | 204, or 404 `not_found` |
+| `DELETE /admin/keys/{id}` | 204, or 404 `not_found`. It revokes the key and deletes no row |
+| `POST /admin/keys/{id}/deletions` body `{"selector": {"kind": "visitor", "value": "<id>"}}` | 200 with the counts per table; see [Deleting a visitor's data](#deleting-a-visitors-data) |
+
+`GET /admin/keys/{id}/canvas-probe` returns the canvas-probe entropy report of a key over the last 30 days. An id that is not a UUID gets 404 `not_found`; a well-formed id that names no key simply has no events, so the report is 200 with zero counts and the verdict `insufficient_data`. Its fields are in [signals.md](signals.md#consumer-canvas-probe-and-the-entropy-report).
 
 `GET /admin/keys/{id}/widget` summarises the widget reports of a key over the last 30 days. An unknown key simply has no reports.
 
@@ -472,7 +502,67 @@ Requires `Authorization: Bearer <NAZR_ADMIN_TOKEN>`. When the token is unset the
 
 Counts are over report rows, except `events_unmatched`. A report is matched when the key has a `/thumbmark` event with the same `nonce` within 10 minutes of it, in either direction (the most recent one is used). `unmatched` counts widget reports with no page call carrying the same nonce (stock client, cached call, or a forged report). `events_unmatched` counts the key's `/thumbmark` events in the window that carry a nonce but have no widget report with that nonce within 10 minutes (the iframe was blocked or never ran, or the caller never loaded the page). Among matched reports, `ip_mismatch` is a differing IP hash, `ja4_mismatch` a differing raw JA4 string, `ja4_unknown` a pair where either side has no JA4 (such as `plain` mode), and `ua_mismatch` a differing raw `User-Agent`. The correlation verdict is computed on read and does not feed the danger score. `pass`, `inconclusive` and `pow_failed` count report rows by the verdict stored at report time (`invalid` reports are never stored). `interactive` and `interactive_failed` count reports upgraded by `POST /widget/interact` to that verdict; an upgraded report is no longer counted in `inconclusive`. `interaction_signals` counts, over the `interactive_failed` reports, how often each [interaction rule](signals.md#interaction-rules) fired (a report can count under several); it is always present and `{}` when there are none. `verified` counts tokens spent at siteverify and `replayed` counts reports whose token was presented again after being spent. `allowed_origins` is unchanged: it still scopes `/thumbmark` and the widget frame. What it does and does not detect is in [widget.md](widget.md#what-the-summary-shows).
 
-Revocation takes effect within the key-cache TTL (60 seconds), because the cache is keyed by key hash and is not invalidated on revoke. The same operations are available offline as `nazr keys create|list|revoke|secret-rotate`, and `nazr signing rotate|list` manages the widget signing keys.
+Revocation takes effect within the key-cache TTL (60 seconds), because the cache is keyed by key hash and is not invalidated on revoke. With Redis it can take up to two minutes: a process can copy an entry that another process cached up to 60 seconds earlier, and keeps it for its own 60 seconds. The same operations are available offline as `nazr keys create|list|revoke|secret-rotate`, and `nazr signing rotate|list` manages the widget signing keys.
+
+### Deleting a visitor's data
+
+`POST /admin/keys/{id}/deletions` deletes everything nazr stores about the visitors that one identifier names under the key `{id}`. `nazr visitors delete` does the same from a shell. The procedure for an operator, and what a deletion does not reach (backups, the browser's storage, a token or ticket until it expires), are in [operations.md](operations.md#retention-and-deletion).
+
+The admin token is one bearer value that already creates and revokes keys. With this route it can also delete visitor data, and a deletion cannot be undone.
+
+```json
+{
+  "selector": { "kind": "visitor", "value": "01KDZ3M8Q2X7W5T9R4B6N0PCAV" },
+  "max_visitors": 1,
+  "follow_nonce": false,
+  "dry_run": false
+}
+```
+
+Only `selector` is required. **The identifier travels in the body, never in the path or the query**, so that it reaches no access log between the caller and nazr. nazr's own request log and the `visitor data deleted` line it writes for a completed deletion do not hold it either.
+
+| `kind` | `value` | Where a consumer has it | What is deleted |
+|---|---|---|---|
+| `visitor` | Page visitor id, a 26-character ULID | `visitorId` in the `/thumbmark` response; `correlation.page_visitor_id` from siteverify | The visitor, its thumbmark rows and every event of the key with that visitor id |
+| `thumbmark` | 32 lowercase hexadecimal characters | `thumbmark` in the `/thumbmark` response; `correlation.page_thumbmark` from siteverify | For each visitor of the key that showed the thumbmark, everything the `visitor` kind deletes: the whole visitor, including its events and rows under other thumbmarks |
+| `frame_visitor` | Frame visitor id, a 26-character ULID | The token's `vid`; `visitor_id` from the report and from siteverify | The frame visitor, its device hashes and every widget report of the key with that visitor id |
+| `device_hash` | 32 lowercase hexadecimal characters | The token's `fp`; `fingerprint` from the report and from siteverify | For each frame visitor of the key that showed the hash, everything the `frame_visitor` kind deletes, and every widget report of the key with that device hash, including reports that earned no token |
+
+- A visitor whose row was already pruned by retention is still found through its events or reports.
+- `max_visitors` (default 1) guards the two kinds that can be shared by identical devices. A `thumbmark` or `device_hash` that selects more visitors is refused with 409 and the number it selected. Look at a `dry_run`, then repeat with a higher value. One device can be several visitors, so a refusal does not by itself mean that other people share the value.
+- A page visitor and a frame visitor of one browser share no identifier. Their one link is the challenge id, when the page sent it as `nonce` with `/thumbmark`. `linked` counts the visitors of the other kind reached through that link. `follow_nonce: true` deletes them too, one step only, and `max_visitors` bounds them separately. It is off by default because the page supplies the nonce and nazr does not verify that it came from the same browser.
+- `dry_run: true` counts what would be deleted and deletes nothing.
+- When `NAZR_LOG_RETENTION` is set, a page-side deletion also deletes the stored `/log` bodies whose `thumbmark` is one of the deleted visitors' thumbmarks, under this key and among the logs stored without a key.
+
+```json
+{
+  "deletion_id": "01KDZ3QH5S8E1Y2D7G9J4KXMTB",
+  "dry_run": false,
+  "complete": true,
+  "matched": true,
+  "deleted": {
+    "visitors": 1, "visitor_thumbmarks": 2, "events": 41,
+    "widget_visitors": 0, "widget_visitor_hashes": 0, "widget_reports": 0,
+    "client_logs": 0
+  },
+  "linked": { "page_visitors": 0, "frame_visitors": 1 }
+}
+```
+
+| Status | Meaning |
+|---|---|
+| 200 | A completed deletion, a dry run, or an identifier that matched nothing (`matched: false`, zero counts, no `deletion_id`). Deleting twice is not an error |
+| 200 with `complete: false` | The handler works for at most 20 seconds. A deletion that is not finished by then answers with the counts so far and no `deletion_id`. Repeat the same request until `complete` is `true`; the repeat finds what is left |
+| 400 `bad_request` | Malformed body, unknown `kind`, a `value` that does not have the kind's format, or a negative `max_visitors` |
+| 404 `not_found` | `{id}` is not a UUID or names no key. A revoked key is still a key |
+| 409 `too_many_visitors` | The guard refused: `{"error": "too_many_visitors", "message": "...", "matched_visitors": 3}`. Nothing was deleted, except when the selection grew past the limit while the deletion ran (a new visitor showed the value): then events and thumbmark rows of the earlier selection may be gone, no visitor row is, and a request with a higher `max_visitors` finishes it |
+| 503 `store_unavailable` | The database failed. Repeat the request |
+
+`deletion_id` names the audit row of a completed deletion (table `deletion_log`): the key, the kind, the time, the counts and this request's `X-Request-Id`. The row holds no identifier, so keep the `deletion_id` with your own record of the request. A response says nothing to the visitor: it goes to the caller, and an identifier that matches nothing answers like one that matched.
+
+After a deletion the browser's next `/thumbmark` call is a new visitor (`visitor.isNew: true` and a new `visitorId`), and the frame's next report gets a new `vid` with `vsrc: "new"`. Deletion is not opt-out. The browser is recorded again from its next visit.
+
+There is no route that deletes all data of a key or runs retention: `nazr keys purge` and `nazr retention run` are commands ([configuration.md](configuration.md#subcommands)).
 
 ## Client setup
 
@@ -489,7 +579,9 @@ const tm = new Thumbmark({
 const result = await tm.get();
 ```
 
-`api_endpoint` must be origin-only for the stock client: a path is used verbatim as the thumbmark URL. Keep `logging: false` so the client does not post debug logs.
+`api_endpoint` must be origin-only for the stock client: a path is used verbatim as the thumbmark URL. Keep `logging: false` so the client does not post debug logs. The stock client's sampled log goes to upstream's hosted endpoint whatever `api_endpoint` says, and `logging` is on by default there. At v1.12.0 that log carries the whole options object, which includes the `api_key`: a nazr key, when the client is pointed at nazr. From v1.13.0 it leaves out `api_key` and `metadata` and adds `observations`.
+
+With an API response the stock client from v1.14.0 and the fork use the server's `info` as it is. nazr does not send the `declared_bot*` keys those clients compute locally when there is no API response, so a host that wants that answer calls `classifyUserAgent(navigator.userAgent)` itself.
 
 Fork (`@nazr/thumbmark`, see its [README](../packages/thumbmark/README.md)):
 
@@ -507,16 +599,19 @@ The fork derives `/thumbmark`, `/log` and `/beacon` from `api_endpoint`. Set `si
 
 ## Deviations from the design spec
 
-The implementation is the source of truth where it differs from section 4 of the spec:
+The implementation is the source of truth where it differs from the spec, section 4 unless a bullet names another:
 
 - `info.ip_address` and `info.country` are omitted, not zero-valued, when unknown.
 - `components` in the response are the unfiltered server set. The spec's wording that the client filters them still holds, but the server hashes with `components.system.browser` from the client request, since the server components carry no browser identity.
 - The error code set is larger than the spec lists: `unauthorized`, `key_revoked`, `origin_not_allowed`, `payload_too_large`, `rate_limited`, `store_unavailable`, `internal`, `not_found`, `bad_request`. 503 carries `Retry-After: 2`; 429 carries `Retry-After` in seconds.
 - `/beacon` and `/log` answer 204 for malformed bodies rather than rejecting them; both can answer 429, and `/log` answers 413 over 16 KiB.
 - `/readyz` does not check migration currency (spec 4.5 says "migrations current").
-- Wrong method on a known path returns the JSON 404 rather than 405.
+- Wrong method on a known path returns the JSON 404 rather than 405. The router's own answers are the exception to the JSON shape: `307` for a path that is not clean, `400` for a request target `*`, and `405` for `CONNECT` (see [Routes](#routes)).
 - `collect.source` is `none` (there is no JA4 to report); `header` is never emitted.
 - Preflight uses the global `NAZR_CORS_ORIGINS` for every key; the spec's "request Origin when the key allows it" applies only to real requests.
 - The `tls` component has no `ja3` / `ja3_hash` and its `extensions` list is sorted (the spec lists both JA3 fields and wire-order extensions). Chromium permutes the extension order per connection, so either would change the thumbmark between connections; the JA3 hash is stored in `events.ja3_hash` instead.
 - `proxied` mode has edge trust and edge inputs that the spec does not describe: the secret and peer check, the validated JA4, the JA3, header-order, client-address and edge-TLS headers, and presets. See [deploy-proxied.md](deploy-proxied.md).
+- In `terminate` mode HTTP/1.1 over TLS has no captured header order, so `header.order` is the sorted header names for those requests. Section 5.3 of the spec describes a sniff of the HTTP/1.1 request head; it is implemented for `plain` and `proxied` mode only, where the request arrives unencrypted. HTTP/2 connections keep the real order. See the mode notes under [Connection modes](#connection-modes-and-fingerprint-capture).
+- The rate limiter is a fixed one-minute window, not the token bucket of section 10: one counter per key (or per address on `/beacon` and `/log`) and per clock minute, in memory and in Redis alike. A client can therefore send up to twice the per-minute rate in a short time across a minute boundary.
+- The `mediaqueries` component emits six keys: `colorGamut`, `dynamicRange`, `videoDynamicRange`, `colorScheme`, `displayMode` and `reducedData`. Section 12 of the spec lists a different set: it includes `pointer`, `any-pointer`, `hover`, `any-hover`, `prefers-reduced-motion`, `prefers-contrast`, `forced-colors`, `inverted-colors` and a resolution bucket, which are not emitted, and it has no `video-dynamic-range` or `prefers-reduced-data`. The component keys are wire format, so the emitted set is the contract.
 - JA4H is a FoxIO-licensed method. It is behind a build-time feature flag and is not part of the public build without a usage or licensing agreement with FoxIO. The public build does not compute it, `components.header` has no `ja4h`, and `events.ja4h` is an unused column.

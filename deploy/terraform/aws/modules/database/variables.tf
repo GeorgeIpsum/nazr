@@ -30,6 +30,24 @@ variable "allocated_storage" {
   default     = 20
 }
 
+variable "multi_az" {
+  description = "Run RDS with a standby in a second AZ."
+  type        = bool
+  default     = false
+}
+
+variable "deletion_protection" {
+  description = "RDS deletion protection."
+  type        = bool
+  default     = false
+}
+
+variable "backup_retention_days" {
+  description = "Days RDS keeps automated backups; 0 turns them off."
+  type        = number
+  default     = 7
+}
+
 variable "enable_redis" {
   description = "Create a single-node ElastiCache Redis cluster."
   type        = bool

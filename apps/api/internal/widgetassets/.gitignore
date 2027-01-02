@@ -1,0 +1,3 @@
+# Licence files of the npm packages bundled into the widget, copied here by
+# scripts/sync-widget.mjs for the container image (/licenses/npm).
+/licenses/

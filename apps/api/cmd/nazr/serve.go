@@ -38,7 +38,10 @@ const (
 	shutdownTimeout = 15 * time.Second
 	pruneInterval   = time.Hour
 	pruneBatch      = 10000
-	h2FrameLimit    = 65536
+	// visitorSweepBudget bounds the page visitor sweep of one hourly run. A
+	// pass that does not finish continues at this replica's next run.
+	visitorSweepBudget = 30 * time.Minute
+	h2FrameLimit       = 65536
 )
 
 func newLogger(cfg config.Config, w io.Writer) *slog.Logger {
@@ -127,10 +130,23 @@ func logProxyNotices(cfg config.Config, logger *slog.Logger) {
 	}
 }
 
+// logAccessLogNotices warns when the request log would hold what the database
+// was told not to: whole client addresses beside NAZR_STORE_IP=hash. It does
+// not refuse the combination.
+func logAccessLogNotices(cfg config.Config, logger *slog.Logger) {
+	if cfg.AccessLog == "off" || cfg.AccessLog == "" {
+		return
+	}
+	if cfg.StoreIP == "hash" && cfg.AccessLogIP == "raw" {
+		logger.Warn("NAZR_ACCESS_LOG_IP=raw writes whole client addresses to the request log while NAZR_STORE_IP=hash keeps them out of the database")
+	}
+}
+
 func runServer(cfg config.Config, logw io.Writer) error {
 	logger := newLogger(cfg, logw)
 	logger.Debug("effective config", "config", cfg.Redacted())
 	logProxyNotices(cfg, logger)
+	logAccessLogNotices(cfg, logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -331,28 +347,110 @@ func shutdown(servers []*http.Server, logger *slog.Logger) {
 	wg.Wait()
 }
 
-// retention prunes old events (and client logs when LogRetention is set)
-// hourly. A zero retention disables that table: Prune with a zero cutoff
-// deletes nothing. Frame visitors are pruned once they are past the visitor
-// match window.
+// pruneCutoffs returns the times before which retention deletes rows at now:
+// events (and widget reports), client logs, frame visitors, and page visitors
+// with their thumbmark rows. A zero time leaves that table alone, which is
+// what a retention of zero or less gives for events, logs and page visitors.
+// Frame visitors always follow the visitor match window.
+func pruneCutoffs(cfg config.Config, now time.Time) (events, logs, widgetVisitors, visitors time.Time) {
+	if cfg.EventRetention > 0 {
+		events = now.Add(-cfg.EventRetention)
+	}
+	if cfg.LogRetention > 0 {
+		logs = now.Add(-cfg.LogRetention)
+	}
+	if cfg.VisitorRetention > 0 {
+		visitors = now.Add(-cfg.VisitorRetention)
+	}
+	return events, logs, now.Add(-cfg.VisitorMatchWindow), visitors
+}
+
+// retentionJob is the retention job of one process. It remembers where a page
+// visitor pass that ran out of its time budget stopped, so that the next run
+// continues there; a restart begins a new pass.
+type retentionJob struct {
+	st     *store.Store
+	cfg    config.Config
+	logger *slog.Logger
+	cursor string
+}
+
+// run is one retention run at now: old events, widget reports and client
+// logs, frame visitors past the match window, page visitors and thumbmark
+// rows past NAZR_VISITOR_RETENTION, and signing keys retired for longer than
+// the grace time. It runs under the retention lock, so one replica prunes at
+// a time; when another holds the lock the run is skipped. sweepBudget bounds
+// the page visitor sweep, and zero is no bound. The result is a
+// server.Retention constant, and it is reported to the metrics.
+func (j *retentionJob) run(ctx context.Context, now time.Time, sweepBudget time.Duration) (store.RetentionCounts, string, error) {
+	start := time.Now()
+	var deleted store.RetentionCounts
+	release, ok, err := j.st.TryRetentionLock(ctx)
+	if err != nil {
+		server.ReportRetentionRun(server.RetentionError, deleted, time.Since(start))
+		return deleted, server.RetentionError, fmt.Errorf("retention lock: %w", err)
+	}
+	if !ok {
+		server.ReportRetentionRun(server.RetentionSkipped, deleted, time.Since(start))
+		return deleted, server.RetentionSkipped, nil
+	}
+	defer release()
+
+	events, logs, widgetVisitors, visitors := pruneCutoffs(j.cfg, now)
+	var errs []error
+	pruned, err := j.st.Prune(ctx, events, logs, widgetVisitors, pruneBatch)
+	deleted.Events, deleted.WidgetReports = pruned.Events, pruned.WidgetReports
+	deleted.ClientLogs, deleted.WidgetVisitors = pruned.ClientLogs, pruned.WidgetVisitors
+	if err != nil {
+		errs = append(errs, fmt.Errorf("prune: %w", err))
+	}
+	swept, err := j.st.PruneVisitorsWith(ctx, visitors, store.VisitorPruneOptions{
+		Cursor: j.cursor, Budget: sweepBudget,
+		Progress: func(r store.VisitorPruneResult) {
+			j.logger.Info("retention is pruning visitors", "visitors", r.Visitors, "visitor_thumbmarks", r.VisitorThumbmarks)
+		},
+	})
+	deleted.Visitors, deleted.VisitorThumbmarks = swept.Visitors, swept.VisitorThumbmarks
+	if err != nil {
+		errs = append(errs, fmt.Errorf("prune visitors: %w", err))
+	}
+	// An unfinished pass continues at the next run; a finished or failed one
+	// starts again from the beginning, which only reads what is already gone.
+	j.cursor = ""
+	if err == nil && !swept.Done {
+		j.cursor = swept.Cursor
+	}
+	if _, err := j.st.DeleteRetiredSigningKeys(ctx, now.Add(-widgettoken.SigningKeyGrace)); err != nil {
+		errs = append(errs, fmt.Errorf("retired signing key cleanup: %w", err))
+	}
+	result := server.RetentionOK
+	if len(errs) > 0 {
+		result = server.RetentionError
+	}
+	server.ReportRetentionRun(result, deleted, time.Since(start))
+	return deleted, result, errors.Join(errs...)
+}
+
+// retention runs the retention job once at start and then hourly, until ctx
+// ends. A zero retention disables its tables. Frame visitors are pruned once
+// they are past the visitor match window.
 func retention(ctx context.Context, st *store.Store, cfg config.Config, logger *slog.Logger) {
+	if cfg.VisitorRetention > 0 && cfg.EventRetention <= 0 {
+		logger.Warn("NAZR_VISITOR_RETENTION is set and NAZR_EVENT_RETENTION is not: events keep the ids of pruned visitors for ever")
+	}
+	job := &retentionJob{st: st, cfg: cfg, logger: logger}
 	prune := func() {
-		now := time.Now()
-		var events, logs time.Time
-		if cfg.EventRetention > 0 {
-			events = now.Add(-cfg.EventRetention)
-		}
-		if cfg.LogRetention > 0 {
-			logs = now.Add(-cfg.LogRetention)
-		}
-		n, err := st.Prune(ctx, events, logs, now.Add(-cfg.VisitorMatchWindow), pruneBatch)
-		if err != nil && ctx.Err() == nil {
+		deleted, result, err := job.run(ctx, time.Now(), visitorSweepBudget)
+		switch {
+		case err != nil && ctx.Err() == nil:
 			logger.Error("retention prune failed", "err", err)
-		} else if n > 0 {
-			logger.Info("retention pruned rows", "rows", n)
+		case result == server.RetentionSkipped:
+			logger.Debug("retention skipped: another replica holds the lock")
 		}
-		if _, err := st.DeleteRetiredSigningKeys(ctx, now.Add(-widgettoken.SigningKeyGrace)); err != nil && ctx.Err() == nil {
-			logger.Warn("retired signing key cleanup failed", "err", err)
+		if n := deleted.Events + deleted.WidgetReports + deleted.ClientLogs + deleted.WidgetVisitors + deleted.Visitors + deleted.VisitorThumbmarks; n > 0 {
+			logger.Info("retention pruned rows", "rows", n,
+				"events", deleted.Events, "widget_reports", deleted.WidgetReports, "client_logs", deleted.ClientLogs,
+				"widget_visitors", deleted.WidgetVisitors, "visitors", deleted.Visitors, "visitor_thumbmarks", deleted.VisitorThumbmarks)
 		}
 	}
 	prune()

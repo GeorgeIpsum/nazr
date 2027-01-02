@@ -404,6 +404,7 @@ func (s *server) edge(next http.Handler) http.Handler {
 		if er.proxied {
 			edgeRequestsTotal.WithLabelValues(er.label()).Inc()
 		}
+		noteEdge(r, er)
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), edgeKey{}, er)))
 	})
 }

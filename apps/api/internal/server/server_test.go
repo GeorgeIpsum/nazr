@@ -1516,8 +1516,12 @@ func TestWidgetReportInteractiveOffer(t *testing.T) {
 	e = setup(true)
 	e.store.reportErr = errBoom
 	ch, id = mintTestChallenge(t, e, "https://shop.example")
+	counted := storeErrors(t, opInsertWidgetReport)
 	if out := postReport(t, e, widgetBody(t, e, ch, id), noLang); out["verdict"] != "inconclusive" || out["interactive"] != nil {
 		t.Fatalf("store error outcome %v", out)
+	}
+	if got := storeErrors(t, opInsertWidgetReport) - counted; got != 1 {
+		t.Fatalf("store error counter rose by %v", got)
 	}
 }
 

@@ -47,6 +47,7 @@ func (s *server) resolveWidgetVisitor(ctx context.Context, keyID, reportID, devi
 		NewID: ulid.Make().String(), Since: now.Add(-s.Cfg.VisitorMatchWindow), Now: now,
 	})
 	if err != nil {
+		storeErrorsTotal.WithLabelValues(opResolveWidgetVisitor).Inc()
 		s.Logger.Error("server: resolve widget visitor failed", "err", err, "request_id", requestIDFrom(ctx))
 		return store.WidgetVisitor{}
 	}

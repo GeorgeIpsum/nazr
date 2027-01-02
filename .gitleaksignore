@@ -2,3 +2,5 @@
 3754a3b83bfcf470e7520b23a21274c54d20c2c5:docs/configuration.md:generic-api-key:95
 # curl example with a $KEY placeholder
 3754a3b83bfcf470e7520b23a21274c54d20c2c5:docs/protocol.md:curl-auth-header:57
+# a made-up key id (a UUID) in a usage test, not a credential
+268470cedd74197cb06c34ddc4680d7ad75cbb62:apps/api/cmd/nazr/visitors_test.go:generic-api-key:105

@@ -6,11 +6,11 @@ nazr is configured entirely through `NAZR_*` environment variables. Inspect the 
 nazr serve --print-config
 ```
 
-Unset secrets print empty. The listing below is that output from an empty environment (`env -i PATH=$PATH HOME=$HOME nazr serve --print-config`), annotated. Durations use Go syntax (`720h`, `30m`); lists are comma separated; booleans are `true` or `false`. Invalid values (bad `NAZR_TLS_MODE`, `NAZR_STORE_IP`, a sample rate outside 0-1, a non-positive body limit, ACME domains combined with inline PEM, `NAZR_POW_BITS` outside 0-32, a `NAZR_WIDGET_TOKEN_TTL` not greater than 0 or above 1h, `NAZR_WIDGET_PASS_MAX_DANGER` outside 0-5, a negative `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS`, `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` above 32 while `NAZR_WIDGET_INTERACTIVE` is on, an unknown `NAZR_PROXY_PRESET`, a `NAZR_PROXY_SECRET` without `NAZR_PROXY_SECRET_HEADER` or the reverse, more than two secrets, a secret shorter than 16 characters, or a `NAZR_PROXY_SECRET_HEADER` that is not a valid HTTP header name or that nazr reads for another purpose) stop startup with an error.
+Unset secrets print empty. The listing below is that output from an empty environment (`env -i PATH=$PATH HOME=$HOME nazr serve --print-config`), annotated. Durations use Go syntax (`720h`, `30m`); lists are comma separated; booleans are `true` or `false`. Invalid values (bad `NAZR_TLS_MODE`, `NAZR_STORE_IP`, a sample rate outside 0-1, an unknown `NAZR_ACCESS_LOG`, `NAZR_ACCESS_LOG_IP` or `NAZR_ACCESS_LOG_UA` value, a name in `NAZR_ACCESS_LOG_SKIP` that is not a route name, a non-positive body limit, ACME domains combined with inline PEM, `NAZR_POW_BITS` outside 0-32, a positive `NAZR_VISITOR_RETENTION` shorter than `NAZR_VISITOR_MATCH_WINDOW`, a `NAZR_WIDGET_TOKEN_TTL` not greater than 0 or above 1h, `NAZR_WIDGET_PASS_MAX_DANGER` outside 0-5, a negative `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS`, `NAZR_POW_BITS` plus `NAZR_WIDGET_INTERACTIVE_EXTRA_BITS` above 32 while `NAZR_WIDGET_INTERACTIVE` is on, an unknown `NAZR_PROXY_PRESET`, a `NAZR_PROXY_SECRET` without `NAZR_PROXY_SECRET_HEADER` or the reverse, more than two secrets, a secret shorter than 16 characters, or a `NAZR_PROXY_SECRET_HEADER` that is not a valid HTTP header name or that nazr reads for another purpose) stop startup with an error.
 
 Secrets (redacted in `--print-config` and in the debug log): `NAZR_DATABASE_URL`, `NAZR_REDIS_URL`, `NAZR_TLS_KEY_PEM`, `NAZR_MAXMIND_LICENSE_KEY`, `NAZR_ADMIN_TOKEN`, `NAZR_IP_HASH_SALT`, `NAZR_JA4DB_TOKEN`, `NAZR_PROXY_SECRET`.
 
-Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.md](deploy-proxied.md).
+Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.md](deploy-proxied.md), [operations.md](operations.md).
 
 ## Core
 
@@ -20,7 +20,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.m
 | `NAZR_REDIS_URL` | string, secret | empty | Optional Redis URL. Enables a shared rate limiter and key cache across replicas; without it both are in-process. The Redis limiter needs Redis 7+. On Redis errors the limiter fails open (the request is allowed) and a warning is logged |
 | `NAZR_LISTEN_ADDR` | string | `:443` | Public listener address |
 | `NAZR_HTTP_ADDR` | string | `:80` | Plain-HTTP listener for ACME HTTP-01 and a 308 redirect to HTTPS. Used only when `NAZR_TLS_MODE=terminate`; set `off` to disable (an empty value means the default) |
-| `NAZR_METRICS_ADDR` | string | `127.0.0.1:9090` | Prometheus `/metrics` listener; set `off` to disable (an empty value means the default) |
+| `NAZR_METRICS_ADDR` | string | `127.0.0.1:9090` | Prometheus `/metrics` listener; set `off` to disable (an empty value means the default). The metrics are listed in [operations.md](operations.md#metrics) |
 | `NAZR_TLS_MODE` | `terminate`, `proxied`, `plain` | `terminate` | See [connection modes](protocol.md#connection-modes-and-fingerprint-capture) |
 | `NAZR_TLS_CERT_PEM` | string | empty | Inline certificate chain (terminate mode). Set it together with `NAZR_TLS_KEY_PEM` or not at all; a half-set pair fails validation |
 | `NAZR_TLS_KEY_PEM` | string, secret | empty | Inline private key. Inline PEM wins over files, files over ACME |
@@ -29,7 +29,7 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.m
 | `NAZR_ACME_DOMAINS` | list | empty | Domains for automatic Let's Encrypt certificates. Cannot be combined with inline PEM |
 | `NAZR_ACME_EMAIL` | string | empty | Contact address for the ACME account |
 | `NAZR_ACME_DIR` | path | `<NAZR_DATA_DIR>/acme` when ACME is active | Certificate cache directory. Keep it on a persistent volume, or certificates are re-issued on restart |
-| `NAZR_PROXY_PROTOCOL` | bool | `false` | Read a PROXY protocol v2 header for the client address |
+| `NAZR_PROXY_PROTOCOL` | bool | `false` | Require a PROXY protocol v2 header on every connection to the public listener and take the client address from it. Enable it only when nothing but the load balancer can reach the listener: any peer can claim any address. See [PROXY protocol](protocol.md#proxy-protocol) |
 | `NAZR_TRUSTED_PROXIES` | list of IPs or CIDRs | empty | Proxied mode: hops skipped when walking `NAZR_CLIENT_IP_HEADER` from the right. When non-empty it is also the list the connection's socket peer must be inside for a request's edge headers to be trusted; see [connection modes](protocol.md#connection-modes-and-fingerprint-capture). An entry that is neither an address nor a prefix matches no peer, and `serve` logs how many there are at start. Write IPv4 ranges as IPv4: an IPv4-mapped IPv6 entry such as `::ffff:10.0.0.0/104` also matches no peer, and the start-up line does not count it |
 | `NAZR_CLIENT_IP_HEADER` | string | `x-forwarded-for` | Proxied mode: header carrying the client IP |
 | `NAZR_JA4_HEADER` | string | `x-ja4` | Proxied mode: header carrying the JA4 computed by the edge. The value must be a JA4 and is lowercased; anything else is dropped. `off` disables the input. The name is used as written, as is that of `NAZR_CLIENT_IP_HEADER`: unlike the other header names below, neither is trimmed on load, so a name padded with spaces matches no header |
@@ -54,6 +54,11 @@ Related: [protocol.md](protocol.md), [signals.md](signals.md), [deploy-proxied.m
 | `NAZR_AUTO_MIGRATE` | bool | `true` | Apply database migrations on `serve` start. `nazr migrate` does it explicitly |
 | `NAZR_LOG_LEVEL` | string | `info` | `debug`, `info`, `warn`, `error` |
 | `NAZR_LOG_FORMAT` | `json`, `text` | `json` | Log encoding |
+| `NAZR_ACCESS_LOG` | `all`, `errors`, `off` | `all` | The [request log](operations.md#logs): one line with the message `access` per request on the public listener, written to standard error with every other log line. `all` logs every request. `errors` logs only a status of 400 and above and aborted or panicked requests. `off` writes no line and installs no middleware. The line is written at `INFO`, or at `WARN` for a status of 500 and above, so `NAZR_LOG_LEVEL=warn` keeps only the 5xx lines |
+| `NAZR_ACCESS_LOG_SKIP` | list of route names, or `none` | `healthz,readyz` | Routes that get no request log line, whatever their status. The names are the `route` label of `nazr_requests_total` (`thumbmark`, `preflight`, `widget_report`, `widget_interact`, `beacon`, `log`, `healthz`, `readyz`, `admin`, `widget_jwks`, `widget_siteverify`, `widget`, `demo`, `root`, `not_found`) and `unrouted`, the answers the router writes itself. `none` gives an empty list; an empty value means unset and gives the default |
+| `NAZR_ACCESS_LOG_IP` | `none`, `hash`, `truncated`, `raw` | `hash` | The client address in the request log. `hash` writes `client_ip_hash`, the value stored in `events.ip_hash` and returned as `ip_identifier`; set `NAZR_IP_HASH_SALT` with it, because an unsalted hash of an IPv4 address can be reversed by hashing every address. `truncated` writes `client_ip` with the host part zeroed (the first 24 bits of IPv4, the first 48 of IPv6). `raw` writes the whole address. `none` writes nothing about the address. Independent of `NAZR_STORE_IP`: with `NAZR_STORE_IP=hash` and `raw` here, start-up logs a warning |
+| `NAZR_ACCESS_LOG_UA` | `none`, `family`, `raw` | `family` | The user agent in the request log. `family` writes `ua_family` (`chrome`, `edge`, `opera`, `samsung`, `firefox`, `safari`, `curl`, `wget`, `python`, `go`, `node`, `okhttp` or `other`). `raw` writes `user_agent`, the header cut at 512 bytes |
+| `NAZR_ACCESS_LOG_SAMPLE_RATE` | float 0-1 | `1` | The share of request log lines with a status below 400 that are written. A status of 400 and above, an aborted request and a panicked one are always written. A sampled line carries `sample_rate` |
 
 ## Proxied-mode presets
 
@@ -112,7 +117,8 @@ An explicit `NAZR_PROXY_STRIP_HEADERS` replaces this list and does not extend it
 | `NAZR_IP_HASH_SALT` | string, secret | empty | Salt for `ip_identifier` (and stored hashes). Set it to a random value; changing it changes every identifier |
 | `NAZR_STORE_COMPONENTS` | bool | `false` | Persist the full merged components with each event and each widget report |
 | `NAZR_EVENT_RETENTION` | duration | `2160h` (90 days) | Events and widget reports older than this are pruned hourly; `0` keeps them forever |
-| `NAZR_LOG_RETENTION` | duration | `0s` | Enables storing `/log` bodies and sets their retention; `0` discards them |
+| `NAZR_VISITOR_RETENTION` | duration | `0s` | A page visitor not seen for this long is deleted by the hourly retention job, and so is each of its thumbmark rows not seen for this long; `0` (or less) keeps them forever. A positive value must be at least `NAZR_VISITOR_MATCH_WINDOW`, or startup stops with an error. A visitor that returns after it gets a new `visitorId`. It deletes no event: events follow `NAZR_EVENT_RETENTION` only, so with `NAZR_EVENT_RETENTION=0` events keep the ids of pruned visitors forever, and `serve` logs a warning at start |
+| `NAZR_LOG_RETENTION` | duration | `0s` | Enables storing `/log` bodies and sets their retention; `0` discards them. It is about the debug logs a client posts to `/log`, and has nothing to do with the request log (`NAZR_ACCESS_LOG`), which nazr does not store |
 
 ## Widget
 
@@ -131,6 +137,11 @@ Trust boundary: the signing keys' private halves and their HMAC secrets are stor
 ## Reference output
 
 ```text
+NAZR_ACCESS_LOG=all
+NAZR_ACCESS_LOG_IP=hash
+NAZR_ACCESS_LOG_SAMPLE_RATE=1
+NAZR_ACCESS_LOG_SKIP=healthz,readyz
+NAZR_ACCESS_LOG_UA=family
 NAZR_ACME_DIR=
 NAZR_ACME_DOMAINS=
 NAZR_ACME_EMAIL=
@@ -186,6 +197,7 @@ NAZR_TOR_EXIT_URL=
 NAZR_TRUSTED_PROXIES=
 NAZR_UA_JA4_MIN_OBSERVATIONS=20
 NAZR_VISITOR_MATCH_WINDOW=720h0m0s
+NAZR_VISITOR_RETENTION=0s
 NAZR_VPN_URLS=
 NAZR_WIDGET_DIR=
 NAZR_WIDGET_INTERACTIVE=true
@@ -205,6 +217,13 @@ nazr keys create --label site --origins https://example.com --rate 120
 nazr keys list
 nazr keys revoke <id>
 nazr keys secret-rotate <id>  # new siteverify secret, printed once
+nazr keys purge <key-id> [--delete-key] [--dry-run] [--json]
+                              # delete all visitor data of one key
+nazr visitors delete --key <key-id>
+     (--visitor <id> | --thumbmark <hash> | --frame-visitor <id> | --device-hash <hash>)
+     [--max-visitors <n>] [--follow-nonce] [--dry-run] [--json]
+                              # delete everything stored about one visitor
+nazr retention run [--dry-run]  # one run of the retention job, in the foreground
 nazr signing rotate           # new widget signing key; prints "<kid> activates at <time>"
 nazr signing list             # KID, CREATED, ACTIVATES, RETIRED
 nazr lists refresh            # force-fetch all IP lists and print a table
@@ -212,5 +231,12 @@ nazr version
 ```
 
 `signing rotate` takes effect after about an hour (62 minutes: the JWKS cache time plus two reload periods): the new key is published in the JWKS at once, so consumers fetch it during that time, while the old key keeps signing until then and stays valid for verification for the 24 h grace after. Rotation is not a compromise response, since the old key keeps signing for the publish window; for a compromised key, delete its row from `signing_keys` and restart (replicas reload within a minute and siteverify then refuses the tokens it signed). A backend that verifies offline accepts those tokens until its cached JWKS expires, up to an hour, so it should drop its cache; see [the trust boundary](widget.md#trust-boundary-and-deployment).
+
+`visitors delete`, `keys purge` and `retention run` delete data and cannot be undone; each has `--dry-run`. How to use them is in [operations.md](operations.md#retention-and-deletion). In short:
+
+- `visitors delete` takes exactly one selector. A value of `-` is read from standard input, so that the identifier is in no shell history or process list. It prints the count per table, the `linked` visitors and the deletion id, or with `--json` the object of the [admin route](protocol.md#deleting-a-visitors-data). Exit status: `0` done, also when nothing matched; `1` an error; `2` a usage error; `3` when the thumbmark or device hash selects more visitors than `--max-visitors` (default 1).
+- `keys purge` keeps the key's row unless `--delete-key` is given, which is refused unless the key was revoked at least two minutes ago.
+- `retention run` reads the retention variables (`NAZR_EVENT_RETENTION`, `NAZR_LOG_RETENTION`, `NAZR_VISITOR_MATCH_WINDOW`, `NAZR_VISITOR_RETENTION`) from its own environment and prints the count per table. It runs under the same lock as the server's hourly job and exits with status 1 when a server is pruning at that moment.
+- The three take as long as the data needs, stop on an interrupt and can be run again. They refuse to run when the database schema is older than this release's migrations: run `nazr migrate` first.
 
 `keys create` prints three lines: the API key, the siteverify secret and an `id  prefix  label` line. Only the first line is the API key, so scripts take it with `head -1`. Both secrets are shown once.

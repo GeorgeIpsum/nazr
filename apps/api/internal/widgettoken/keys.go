@@ -183,11 +183,17 @@ func (k *Keyring) JWKS() JWKS {
 func (k *Keyring) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	k.run(ctx, t.C)
+}
+
+// run is Run's loop with the tick source passed in, so a test can drive it
+// without a clock.
+func (k *Keyring) run(ctx context.Context, tick <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-tick:
 			if err := k.Refresh(ctx); err != nil {
 				slog.Warn("widgettoken: signing key refresh failed", "err", err)
 			}

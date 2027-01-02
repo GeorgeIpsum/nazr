@@ -28,6 +28,11 @@ output "admin_token_secret_arn" {
   value       = aws_secretsmanager_secret.admin_token.arn
 }
 
+output "ip_hash_salt_secret_arn" {
+  description = "Secrets Manager ARN holding the generated NAZR_IP_HASH_SALT, or empty when generate_ip_hash_salt is false (the value itself is never output)."
+  value       = var.generate_ip_hash_salt ? aws_secretsmanager_secret.ip_hash_salt[0].arn : ""
+}
+
 output "first_key_command" {
   description = "Creates the first API key through ECS Exec (needs the AWS CLI Session Manager plugin)."
   value = join(" ", [

@@ -22,14 +22,15 @@ type WidgetVisitorInput struct {
 type WidgetVisitor struct{ ID, Source string }
 
 // ResolveWidgetVisitor finds or creates the frame visitor of a report, records
-// the device hash and the token under it, and writes the result to the report,
-// all in one transaction. The visitor is the ticket's when it exists under the
+// the device hash and the token under it, drops the visitor's device hashes
+// older than Since, and writes the result to the report, all in one
+// transaction. The visitor is the ticket's when it exists under the
 // key, else the one that most recently showed the device hash at or after
 // Since, else a new one. An empty device hash, an unknown report or a report
 // under another key returns ErrNotFound and writes nothing. Page visitors
 // (the visitors table) are never read or written.
 func (s *Store) ResolveWidgetVisitor(ctx context.Context, in WidgetVisitorInput) (WidgetVisitor, error) {
-	if in.DeviceHash == "" || !validUUID(in.KeyID) {
+	if in.DeviceHash == "" || !ValidUUID(in.KeyID) {
 		return WidgetVisitor{}, ErrNotFound
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -46,6 +47,16 @@ func (s *Store) ResolveWidgetVisitor(ctx context.Context, in WidgetVisitorInput)
 	}
 	v, err := chooseWidgetVisitor(ctx, tx, in)
 	if err != nil {
+		return WidgetVisitor{}, err
+	}
+	// Drop the visitor's device hashes older than the match window. Such a
+	// hash cannot match any more (chooseWidgetVisitor requires last_seen >=
+	// Since), so a visitor that keeps returning through its ticket holds only
+	// the hashes of the last window. The current hash is upserted next, so a
+	// visitor always keeps at least one. The visitor row is locked, as it is
+	// for every writer of its hash rows.
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM widget_visitor_hashes WHERE visitor_id = $1 AND last_seen < $2`, v.ID, in.Since); err != nil {
 		return WidgetVisitor{}, err
 	}
 	if _, err := tx.Exec(ctx,

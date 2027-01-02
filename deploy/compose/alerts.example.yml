@@ -1,0 +1,116 @@
+# Example Prometheus alert rules for nazr. Copy and adjust: the thresholds and
+# the "for" times are starting points, not measured values.
+#
+# The rules select the scrape job by name. prometheus.example.yml names it
+# "nazr"; change the matchers if yours differs.
+#
+# Metric reference: docs/operations.md, section "Metrics".
+groups:
+  - name: nazr
+    rules:
+      # The scrape fails: the process is down, or the metrics listener is not
+      # reachable from Prometheus.
+      - alert: NazrDown
+        expr: up{job="nazr"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "nazr instance {{ $labels.instance }} cannot be scraped"
+
+      # No target at all, for example after the job was renamed or the service
+      # discovery returned nothing. "up == 0" cannot see that.
+      - alert: NazrAbsent
+        expr: absent(up{job="nazr"})
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Prometheus has no nazr target"
+
+      # Share of requests answered with a 5xx status. 503 store_unavailable is
+      # counted here, so a database outage shows up in this rule.
+      - alert: NazrServerErrors
+        expr: |
+          sum(rate(nazr_requests_total{job="nazr", status=~"5.."}[5m]))
+            /
+          sum(rate(nazr_requests_total{job="nazr"}[5m]))
+            > 0.01
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 1% of nazr requests fail with a 5xx status"
+
+      # An intelligence source is not loaded or its last refresh failed.
+      # A source that is switched off or not configured reports 1 permanently:
+      # "ja4db" without NAZR_JA4DB_URL, "GeoLite2-City" and "GeoLite2-ASN"
+      # without MaxMind credentials, and anything in NAZR_LISTS_DISABLE.
+      # Exclude the sources you do not use. This example excludes ja4db and
+      # GeoLite2, which fits the compose stack as shipped; drop "GeoLite2-.*"
+      # from the matcher once MaxMind credentials are set.
+      - alert: NazrListStale
+        expr: nazr_list_stale{job="nazr", source!~"ja4db|GeoLite2-.*"} == 1
+        for: 2h
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr source {{ $labels.source }} is not loaded or failed to refresh on {{ $labels.instance }}"
+
+      # Fingerprint capture fails. "tls" and "h2" are the ClientHello and the
+      # HTTP/2 capture of nazr itself; the "edge_*" kinds are values an edge
+      # sent in proxied mode that nazr rejected. A scanner that sends a broken
+      # handshake does not reach /thumbmark, so a steady rate here means real
+      # requests are fingerprinted without the component.
+      - alert: NazrFingerprintParseErrors
+        expr: sum by (kind) (rate(nazr_fingerprint_parse_errors_total{job="nazr"}[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr fails to capture {{ $labels.kind }} fingerprints"
+
+      # The rate limiter fails (Redis is down or slow). nazr fails open, so no
+      # limit is enforced while this rises.
+      - alert: NazrRateLimiterErrors
+        expr: sum(increase(nazr_rate_limiter_errors_total{job="nazr"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr rate limiter errors: limits are not enforced"
+
+      # A write or lookup failed and the request was answered anyway, so the
+      # data of that operation was lost.
+      - alert: NazrStoreErrors
+        expr: sum by (op) (increase(nazr_store_errors_total{job="nazr"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr store operation {{ $labels.op }} is failing"
+
+      # Slow fingerprint requests.
+      - alert: NazrSlowThumbmark
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(nazr_request_duration_seconds_bucket{job="nazr", route="thumbmark"}[5m]))
+          ) > 1
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr /thumbmark p99 latency is above 1 second"
+
+      # The retention job has not finished a run for three hours. It runs
+      # hourly in every replica and one replica prunes at a time, so only the
+      # replica that held the lock moves its timestamp: the rule takes the
+      # newest across replicas. Old events, visitors and widget reports are
+      # not being deleted while this fires.
+      - alert: NazrRetentionStale
+        expr: time() - max(nazr_retention_last_success_timestamp_seconds{job="nazr"}) > 3 * 3600
+        for: 10m
+        labels:
+          severity: warn
+        annotations:
+          summary: "nazr retention has not completed a run for three hours"

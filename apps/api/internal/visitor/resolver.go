@@ -4,6 +4,7 @@ package visitor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -40,7 +41,20 @@ type Result struct {
 // exists under this key, else a thumbmark match within Window, else a new
 // visitor. A bodyVisitorID that is not a canonical (uppercase) ULID, or that
 // belongs to another key, is ignored. The visit is then recorded.
+//
+// A visitor that retention or a deletion removed between its lookup and the
+// recording makes RecordVisit return store.ErrNotFound. Resolve then starts
+// again once, ignoring the body id, so the visitor is matched by thumbmark or
+// created.
 func (r *Resolver) Resolve(ctx context.Context, keyID, bodyVisitorID, thumbmark string) (Result, error) {
+	res, err := r.resolve(ctx, keyID, bodyVisitorID, thumbmark)
+	if errors.Is(err, store.ErrNotFound) {
+		res, err = r.resolve(ctx, keyID, "", thumbmark)
+	}
+	return res, err
+}
+
+func (r *Resolver) resolve(ctx context.Context, keyID, bodyVisitorID, thumbmark string) (Result, error) {
 	now := r.Now()
 	var v *store.Visitor
 	isNew := false

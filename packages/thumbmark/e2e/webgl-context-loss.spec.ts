@@ -17,7 +17,27 @@ import { expect, test } from "@playwright/test";
  */
 
 test.describe("WebGL context-loss recovery", () => {
-    test("fingerprint is stable after WEBGL_lose_context.loseContext()", async ({ page }) => {
+    test("fingerprint is stable after WEBGL_lose_context.loseContext()", async ({
+        page,
+        browserName,
+    }) => {
+        // Headless Firefox on Linux has no WebGL: getContext("webgl") returns
+        // null, the component reports { webgl: "unsupported" } and there is no
+        // context to lose. Seen in the mcr.microsoft.com/playwright:v1.66.1-noble
+        // image; the CI runner is headless Linux too. The skip is limited to
+        // that browser and platform, and it asks the browser first, so the test
+        // still runs wherever Firefox does have WebGL (macOS) and a lost WebGL
+        // in any other browser still fails it.
+        // The probe uses its own page, so it adds nothing to __capturedGLs below.
+        if (browserName === "firefox" && process.platform === "linux") {
+            const probe = await page.context().newPage();
+            const hasWebGL = await probe.evaluate(
+                () => document.createElement("canvas").getContext("webgl") !== null,
+            );
+            await probe.close();
+            test.skip(!hasWebGL, "headless Firefox on Linux has no WebGL context to lose");
+        }
+
         // Patch getContext BEFORE the page (and its scripts) load so that
         // every WebGLRenderingContext the library creates is captured in
         // window.__capturedGLs.  Playwright's addInitScript() runs in the

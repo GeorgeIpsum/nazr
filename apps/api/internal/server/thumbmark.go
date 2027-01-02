@@ -254,6 +254,7 @@ func (s *server) ja4Families(ctx context.Context, ja4 string) []string {
 	}
 	local, err := s.Store.UAJA4Families(ctx, ja4, s.Cfg.UAJA4MinObservations)
 	if err != nil {
+		storeErrorsTotal.WithLabelValues(opUAJA4Families).Inc()
 		s.Logger.Warn("server: ua/ja4 observations lookup failed", "err", err)
 	}
 	fams = append(fams, local...)
@@ -323,6 +324,7 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 		dominant, established, err := s.Store.DominantCanvasProbe(ctx, key.ID, cohort,
 			s.Now().Add(-store.ProbeWindowDays*24*time.Hour), store.ProbeNMin)
 		if err != nil {
+			storeErrorsTotal.WithLabelValues(opDominantCanvasProbe).Inc()
 			s.Logger.Error("server: dominant canvas probe failed", "err", err, "request_id", requestIDFrom(ctx))
 			established = false
 		}
@@ -403,6 +405,7 @@ func (s *server) handleThumbmark(w http.ResponseWriter, r *http.Request) {
 	ev.Components = s.storedComponents(body.components, sc)
 	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	if err := s.Store.InsertEvent(ictx, ev); err != nil {
+		storeErrorsTotal.WithLabelValues(opInsertEvent).Inc()
 		s.Logger.Error("server: insert event failed", "err", err, "request_id", rid)
 	}
 	cancel()

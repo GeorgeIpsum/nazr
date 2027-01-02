@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,6 +63,22 @@ func runMain(m *testing.M) (code int) {
 // URL. It skips (fails under NAZR_TEST_REQUIRE_DB=1) when no database exists.
 func newTestDB(t *testing.T) string {
 	t.Helper()
+	u := newEmptyDB(t)
+	ctx := context.Background()
+	s, err := store.Open(ctx, u, "")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return u
+}
+
+// newEmptyDB is newTestDB without the migrations.
+func newEmptyDB(t *testing.T) string {
+	t.Helper()
 	if dbErr != nil {
 		if os.Getenv("NAZR_TEST_REQUIRE_DB") == "1" {
 			t.Fatalf("database required but unavailable: %v", dbErr)
@@ -91,13 +108,21 @@ func newTestDB(t *testing.T) string {
 		t.Fatal(err)
 	}
 	u.Path = "/" + name
-	s, err := store.Open(ctx, u.String(), "")
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer s.Close()
-	if err := s.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	return u.String()
+}
+
+// cleanEnv removes every NAZR_* variable (the NAZR_TEST_* ones aside) for
+// the test, so a command under test reads only what the test sets.
+func cleanEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		k, v, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(k, "NAZR_") || strings.HasPrefix(k, "NAZR_TEST_") {
+			continue
+		}
+		t.Setenv(k, v) // registers the restore
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

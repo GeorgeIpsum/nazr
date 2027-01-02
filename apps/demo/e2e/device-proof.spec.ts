@@ -1,6 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { apiKey, endpoint } from "./helpers";
-import { e2eKeyId, siteverify, verifyJwt } from "./widget-helpers";
+// A token needs a "pass", so this `test` hides navigator.webdriver, as in widget.spec.ts.
+// device-proof-webdriver.spec.ts covers the browser that does not hide it.
+import { e2eKeyId, siteverify, test, verifyJwt } from "./widget-helpers";
 
 const FP = /^[0-9a-f]{32}$/;
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -17,10 +19,6 @@ interface Proof {
   token?: string;
   source: string;
 }
-
-// A token needs a "pass", so navigator.webdriver is hidden as in widget.spec.ts.
-// device-proof-webdriver.spec.ts covers the browser that does not hide it.
-test.use({ launchOptions: { args: ["--disable-blink-features=AutomationControlled"] } });
 
 test.beforeEach(async ({ page }) => {
   const q = new URLSearchParams({ key: apiKey(), endpoint: endpoint() });
@@ -68,8 +66,7 @@ test("a second call refreshes the token", async ({ page }) => {
   expect(second.payload.fp).toBe(first.payload.fp);
   expect(second.payload.vid).toBe(first.payload.vid);
   expect(second.payload.bind).toBe("e2e-bind-2");
-  // This suite runs only Chromium, where the frame can store its ticket. Another
-  // browser project may need to accept "fp" too.
+  // The frame can store its ticket in all three browser projects.
   expect(second.payload.vsrc).toBe("ticket");
 });
 

@@ -29,7 +29,8 @@ jobs:
       - name: Tag is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       # The widget is embedded in the binary: build it and sync it into
-      # apps/api/internal/widgetassets/assets (part of the docker context).
+      # apps/api/internal/widgetassets/assets (part of the docker context),
+      # with the licences of the npm packages it bundles beside it.
       - uses: pnpm/action-setup@v6.1.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -56,13 +57,19 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/nazr
           flavor: latest=false
+          # The same SPDX expression as the Dockerfile's label, in place of the
+          # identifier GitHub detects for the repository.
+          labels: |
+            org.opencontainers.image.licenses=GPL-3.0-only
           tags: |
             type=raw,value=${{ github.ref_name }}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
       - id: build
         uses: docker/build-push-action@v7.4.0
         with:
-          context: apps/api
+          # The repository root: the image carries LICENSE and NOTICE in /licenses.
+          context: .
+          file: apps/api/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: mode=max
@@ -109,4 +116,26 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --filter @nazr/thumbmark pack --pack-destination "$RUNNER_TEMP/pack"
-          npm publish "$RUNNER_TEMP"/pack/*.tgz --access public
+          # The tarball must carry the GPL-3.0 text (copied in by prepack), the
+          # upstream MIT notice and the NOTICE that says which part is which.
+          # prepack (packages/thumbmark/scripts/prepack.mjs) checks the package
+          # directory before packing; this checks the tarball that is published.
+          shopt -s nullglob
+          tgz=("$RUNNER_TEMP"/pack/*.tgz)
+          if [ "${#tgz[@]}" -ne 1 ]; then echo "::error::expected one tarball, found ${#tgz[@]}"; exit 1; fi
+          tar -tzf "${tgz[0]}" > "$RUNNER_TEMP/pack/files.txt"
+          for f in LICENSE LICENSE.upstream NOTICE UPSTREAM README.md package.json \
+            dist/thumbmark.esm.js dist/thumbmark.cjs dist/thumbmark.umd.js dist/thumbmark.esm.d.ts; do
+            grep -qxF "package/$f" "$RUNNER_TEMP/pack/files.txt" || { echo "::error::$f is missing from the tarball"; exit 1; }
+          done
+          tar -xzOf "${tgz[0]}" package/LICENSE | cmp -s - LICENSE || { echo "::error::LICENSE in the tarball is not the repository's LICENSE"; exit 1; }
+          if grep -q '\.test\.' "$RUNNER_TEMP/pack/files.txt"; then echo "::error::the tarball contains test files"; exit 1; fi
+          # Nothing else may ride along: no dotfile, configuration or stray file.
+          # Directory entries, which pnpm does not write, are not files.
+          stray="$(grep -v '/$' "$RUNNER_TEMP/pack/files.txt" | grep -Ev '^package/(LICENSE|LICENSE\.upstream|NOTICE|UPSTREAM|README\.md|package\.json|dist/[A-Za-z0-9._/-]+|src/[A-Za-z0-9._/-]+\.ts)$' || true)"
+          dotfiles="$(grep -E '/\.' "$RUNNER_TEMP/pack/files.txt" || true)"
+          if [ -n "$stray$dotfiles" ]; then
+            printf '%s\n' "$stray" "$dotfiles"
+            echo "::error::the tarball contains the files listed above, which are not expected"; exit 1
+          fi
+          npm publish "${tgz[0]}" --access public

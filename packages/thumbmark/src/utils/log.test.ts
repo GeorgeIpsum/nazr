@@ -85,4 +85,66 @@ describe("logThumbmarkData", () => {
         ]);
         expect(loggedPayload().errors).toHaveLength(1);
     });
+
+    test("never sends api_key or metadata, and leaves the caller's options untouched", async () => {
+        const options = {
+            ...defaultOptions,
+            logging: true,
+            api_key: "secret",
+            metadata: { user: "u1" },
+            api_endpoint: "https://self.example",
+        };
+        const snapshot = { ...options };
+
+        await logThumbmarkData("abc123", {}, options);
+
+        expect(fetchMock.mock.calls[0][0]).toBe("https://self.example/log");
+        const body = fetchMock.mock.calls.find(([url]) => url.includes("/log"))![1].body as string;
+        expect(body).not.toContain("secret");
+        expect(body).not.toContain("u1");
+        const logged = loggedPayload().options;
+        expect(logged).not.toHaveProperty("api_key");
+        expect(logged).not.toHaveProperty("metadata");
+        expect(logged.logging).toBe(true);
+        expect(options).toEqual(snapshot);
+        expect(options.api_key).toBe("secret");
+        expect(options.metadata).toEqual({ user: "u1" });
+    });
+
+    test("never sends a metadata function's result", async () => {
+        await logThumbmarkData(
+            "abc123",
+            {},
+            {
+                ...defaultOptions,
+                metadata: () => ({ order: "A-17" }),
+            },
+        );
+
+        expect(loggedPayload().options).not.toHaveProperty("metadata");
+        expect(fetchMock.mock.calls[0][1].body).not.toContain("A-17");
+    });
+
+    test("does not send nonce in the logged options", async () => {
+        const options = { ...defaultOptions, nonce: "page-nonce-1" };
+
+        await logThumbmarkData("abc123", {}, options);
+
+        expect(loggedPayload().options).not.toHaveProperty("nonce");
+        expect(fetchMock.mock.calls[0][1].body).not.toContain("page-nonce-1");
+        expect(options.nonce).toBe("page-nonce-1");
+    });
+
+    test("logs only these top-level keys", async () => {
+        await logThumbmarkData("abc123", { screen: { width: 100 } }, defaultOptions);
+
+        expect(Object.keys(loggedPayload()).sort()).toEqual([
+            "components",
+            "experimental",
+            "options",
+            "path",
+            "thumbmark",
+            "version",
+        ]);
+    });
 });

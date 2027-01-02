@@ -112,6 +112,31 @@ resource "aws_secretsmanager_secret_version" "maxmind" {
   })
 }
 
+# Optional generated salt for ip_identifier and stored IP hashes. It must stay
+# the same for the life of the deployment, so nothing here rotates it: the
+# value changes only if this resource is replaced.
+resource "random_password" "ip_hash_salt" {
+  count = var.generate_ip_hash_salt ? 1 : 0
+
+  length  = 48
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "ip_hash_salt" {
+  count = var.generate_ip_hash_salt ? 1 : 0
+
+  name_prefix = "${local.name}/ip-hash-salt-"
+  description = "nazr NAZR_IP_HASH_SALT for ${var.domain}"
+  tags        = local.tags
+}
+
+resource "aws_secretsmanager_secret_version" "ip_hash_salt" {
+  count = var.generate_ip_hash_salt ? 1 : 0
+
+  secret_id     = aws_secretsmanager_secret.ip_hash_salt[0].id
+  secret_string = random_password.ip_hash_salt[0].result
+}
+
 module "database" {
   source = "./modules/database"
 
@@ -123,6 +148,9 @@ module "database" {
   allocated_storage     = var.db_allocated_storage
   enable_redis          = var.enable_redis
   redis_node_type       = var.redis_node_type
+  multi_az              = var.db_multi_az
+  deletion_protection   = var.db_deletion_protection
+  backup_retention_days = var.db_backup_retention_days
   tags                  = local.tags
 }
 
@@ -151,10 +179,15 @@ module "service" {
   admin_token_secret_arn  = aws_secretsmanager_secret_version.admin_token.secret_id
   maxmind_secret_arn      = var.maxmind_account_id != "" ? aws_secretsmanager_secret_version.maxmind[0].secret_id : ""
   redis_url               = module.database.redis_url
+  extra_secrets = merge(
+    var.extra_secrets,
+    var.generate_ip_hash_salt ? { NAZR_IP_HASH_SALT = aws_secretsmanager_secret_version.ip_hash_salt[0].secret_id } : {},
+  )
 
   event_retention       = var.event_retention
   cors_origins          = var.cors_origins
   extra_env             = var.extra_env
+  log_retention_days    = var.log_retention_days
   enable_efs_data       = var.enable_efs_data
   data_dir              = var.data_dir
   wait_for_steady_state = var.wait_for_steady_state

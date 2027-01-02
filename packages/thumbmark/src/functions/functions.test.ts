@@ -328,3 +328,153 @@ describe("getThumbmark error reporting", () => {
         global.fetch = originalFetch;
     });
 });
+
+describe("getThumbmark info.signals wiring", () => {
+    const claudeAgent =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-Agent/1.0) Chrome/158.0.0.0 Safari/537.36";
+
+    afterEach(() => jest.restoreAllMocks());
+
+    test("builds info.signals locally when no API is used", async () => {
+        jest.spyOn(navigator, "userAgent", "get").mockReturnValue(claudeAgent);
+        const result = await getThumbmark({
+            ...defaultOptions,
+            cache_api_call: false,
+            logging: false,
+        });
+        expect(result.info.signals).toEqual({
+            declared_bot: true,
+            declared_bot_name: "claude-agent",
+            declared_bot_operator: "anthropic",
+            declared_bot_kind: "agent",
+        });
+        expect(result.info.uniqueness).toEqual({ score: "api only" });
+    });
+
+    test("builds signals from the filtered components, so an excluded system gives null", async () => {
+        jest.spyOn(navigator, "userAgent", "get").mockReturnValue(claudeAgent);
+        const result = await getThumbmark({
+            ...defaultOptions,
+            cache_api_call: false,
+            logging: false,
+            exclude: ["system"],
+        });
+        expect(result.info.signals?.declared_bot).toBeNull();
+    });
+
+    test("does not change the thumbmark", async () => {
+        const plain = await getThumbmark({
+            ...defaultOptions,
+            cache_api_call: false,
+            logging: false,
+        });
+        jest.spyOn(navigator, "userAgent", "get").mockReturnValue(claudeAgent);
+        const declared = await getThumbmark({
+            ...defaultOptions,
+            cache_api_call: false,
+            logging: false,
+        });
+        expect(Object.keys(declared.components).sort()).toEqual(
+            Object.keys(plain.components).sort(),
+        );
+        expect(declared.components).not.toHaveProperty("signals");
+    });
+
+    test("uses the API info unchanged when the API answers", async () => {
+        const originalFetch = global.fetch;
+        global.fetch = jest.fn().mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                thumbmark: "api-hash",
+                info: { signals: { timezone_country_mismatch: false } },
+            }),
+        }) as unknown as typeof fetch;
+        jest.spyOn(navigator, "userAgent", "get").mockReturnValue(claudeAgent);
+
+        const result = await getThumbmark({
+            ...defaultOptions,
+            api_key: "k",
+            cache_api_call: false,
+            logging: false,
+        });
+
+        expect(result.info).toEqual({ signals: { timezone_country_mismatch: false } });
+        global.fetch = originalFetch;
+    });
+});
+
+// nazr: the two cases upstream's wiring tests leave out.
+describe("getThumbmark local info.signals after an API call that gave no info", () => {
+    const claudeAgent =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-Agent/1.0) Chrome/158.0.0.0 Safari/537.36";
+    let originalFetch: typeof fetch;
+
+    beforeEach(() => {
+        originalFetch = global.fetch;
+        jest.spyOn(navigator, "userAgent", "get").mockReturnValue(claudeAgent);
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        global.fetch = originalFetch;
+    });
+
+    test("builds the local signals when the API call failed", async () => {
+        global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500 });
+
+        const result = await getThumbmark({
+            ...defaultOptions,
+            api_key: "some-key",
+            cache_api_call: false,
+            logging: false,
+        });
+
+        expect(result.error).toEqual([
+            expect.objectContaining({ type: "api_error", message: "HTTP error! status: 500" }),
+        ]);
+        expect(result.info).toEqual({
+            uniqueness: { score: "api only" },
+            signals: {
+                declared_bot: true,
+                declared_bot_name: "claude-agent",
+                declared_bot_operator: "anthropic",
+                declared_bot_kind: "agent",
+            },
+        });
+    });
+
+    test("builds no local signals when the API call timed out", async () => {
+        global.fetch = jest.fn(() => new Promise(() => {})) as unknown as typeof fetch;
+
+        const result = await getThumbmark({
+            ...defaultOptions,
+            api_key: "some-key",
+            cache_api_call: false,
+            logging: false,
+            timeout: 20,
+        });
+
+        expect(result.error).toEqual([
+            expect.objectContaining({ type: "api_timeout", message: "API request timed out" }),
+        ]);
+        expect(result.info).toEqual({ timed_out: true });
+        expect(result.info.signals).toBeUndefined();
+    });
+
+    test("builds no local signals after a 403", async () => {
+        global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 403 });
+
+        const result = await getThumbmark({
+            ...defaultOptions,
+            api_key: "some-key",
+            cache_api_call: false,
+            logging: false,
+        });
+
+        expect(result.error).toEqual([
+            { type: "api_unauthorized", message: "Invalid API key or quota exceeded" },
+        ]);
+        expect(result.info).toEqual({});
+    });
+});

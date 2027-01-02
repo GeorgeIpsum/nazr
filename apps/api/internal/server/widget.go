@@ -171,6 +171,7 @@ func (s *server) handleWidgetFrame(wa *widgetAssets) http.HandlerFunc {
 			storeUnavailable(w, "key store unavailable")
 			return
 		}
+		noteKey(r, k)
 		if k == nil || k.RevokedAt != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -436,6 +437,7 @@ func (s *server) processWidgetReport(r *http.Request) widgetOutcome {
 		if errors.Is(err, store.ErrDuplicateReport) {
 			return invalid
 		}
+		storeErrorsTotal.WithLabelValues(opInsertWidgetReport).Inc()
 		s.Logger.Error("server: insert widget report failed", "err", err, "request_id", requestIDFrom(ctx))
 		if verdict == verdictPass {
 			// A store outage must not mint credentials.

@@ -175,7 +175,11 @@ func TestReportNoVisitorWithoutToken(t *testing.T) {
 func TestReportVisitorStoreError(t *testing.T) {
 	for _, err := range []error{errBoom, store.ErrNotFound} {
 		e := newEnvLogging(t, func(_ *config.Config, s *fakeStore) { s.visitorErr = err })
+		counted := storeErrors(t, opResolveWidgetVisitor)
 		out, _ := reportWith(t, e, nil)
+		if got := storeErrors(t, opResolveWidgetVisitor) - counted; got != 1 {
+			t.Fatalf("%v: store error counter rose by %v", err, got)
+		}
 		if out["verdict"] != "pass" {
 			t.Fatalf("%v: outcome %v", err, out)
 		}

@@ -125,6 +125,7 @@ func (s *server) processInteract(r *http.Request) widgetOutcome {
 	rep, err := s.Store.UpgradeWidgetReport(uctx, key.ID, ch.ID, verdict, summary, issuedAt)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
+			storeErrorsTotal.WithLabelValues(opUpgradeWidgetReport).Inc()
 			s.Logger.Error("server: upgrade widget report failed", "err", err, "request_id", requestIDFrom(ctx))
 		}
 		return invalid

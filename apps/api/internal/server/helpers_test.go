@@ -82,6 +82,17 @@ type fakeStore struct {
 	upgradeErr     error
 	upgradeCalls   int
 
+	touches  []string // key ids passed to TouchKey
+	touchErr error
+	eventErr error // InsertEvent
+	seenErr  error // HasRecentEvent
+	obsErr   error // RecordUAJA4
+	uaErr    error // UAJA4Families
+	logErr   error // InsertClientLog
+
+	deleteCalls []store.DeleteRequest
+	deleteFn    func(store.DeleteRequest) (store.DeletionResult, error)
+
 	visitorErr     error
 	visitorCalls   []store.WidgetVisitorInput
 	widgetVisitors map[string]string // visitor id -> key id
@@ -129,11 +140,26 @@ func (f *fakeStore) FindKeyByHash(_ context.Context, hash string) (*store.APIKey
 	return f.keys[hash], nil
 }
 
-func (f *fakeStore) TouchKey(context.Context, string) error { return nil }
+func (f *fakeStore) TouchKey(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.touches = append(f.touches, id)
+	return f.touchErr
+}
+
+// touchCount is how many times TouchKey ran.
+func (f *fakeStore) touchCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.touches)
+}
 
 func (f *fakeStore) InsertEvent(_ context.Context, e store.Event) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.eventErr != nil {
+		return f.eventErr
+	}
 	f.events = append(f.events, e)
 	return nil
 }
@@ -141,6 +167,9 @@ func (f *fakeStore) InsertEvent(_ context.Context, e store.Event) error {
 func (f *fakeStore) HasRecentEvent(_ context.Context, ipHash, thumbmark string, since time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.seenErr != nil {
+		return false, f.seenErr
+	}
 	for _, e := range f.events {
 		if e.IPHash == ipHash && e.Thumbmark == thumbmark && !e.CreatedAt.Before(since) {
 			return true, nil
@@ -152,6 +181,9 @@ func (f *fakeStore) HasRecentEvent(_ context.Context, ipHash, thumbmark string, 
 func (f *fakeStore) RecordUAJA4(_ context.Context, ja4, family string, _ time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.obsErr != nil {
+		return f.obsErr
+	}
 	f.obs = append(f.obs, [2]string{ja4, family})
 	return nil
 }
@@ -160,12 +192,15 @@ func (f *fakeStore) UAJA4Families(_ context.Context, ja4 string, _ int) ([]strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.uaQueries = append(f.uaQueries, ja4)
-	return f.uaFamilies, nil
+	return f.uaFamilies, f.uaErr
 }
 
 func (f *fakeStore) InsertClientLog(_ context.Context, keyID *string, body json.RawMessage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.logErr != nil {
+		return f.logErr
+	}
 	f.logs = append(f.logs, body)
 	f.logKeys = append(f.logKeys, keyID)
 	return nil
@@ -388,6 +423,12 @@ func newEnvWithSigning(t *testing.T, mut func(c *config.Config, s *fakeStore), c
 
 func newEnvFull(t *testing.T, mut func(c *config.Config, s *fakeStore), cache *auth.KeyCache, widget fs.FS, ring *widgettoken.Keyring, logs *syncBuffer) *env {
 	t.Helper()
+	return newEnvLimiter(t, mut, cache, widget, ring, logs, auth.NewMemoryLimiter(time.Now))
+}
+
+// newEnvLimiter is newEnvFull with the rate limiter given.
+func newEnvLimiter(t *testing.T, mut func(c *config.Config, s *fakeStore), cache *auth.KeyCache, widget fs.FS, ring *widgettoken.Keyring, logs *syncBuffer, limiter auth.Limiter) *env {
+	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	if logs != nil {
 		logger = slog.New(slog.NewJSONHandler(logs, nil))
@@ -410,7 +451,7 @@ func newEnvFull(t *testing.T, mut func(c *config.Config, s *fakeStore), cache *a
 		Cfg: e.cfg, Store: e.store, Intel: e.intel,
 		Resolver: &visitor.Resolver{Repo: e.repo, Window: e.cfg.VisitorMatchWindow, Now: func() time.Time { return testNow },
 			NewID: func() string { ids++; return visID[:24] + string(rune('A'+ids)) + "Z" }},
-		Limiter: auth.NewMemoryLimiter(time.Now), KeyCache: cache, WidgetAssets: widget, Signing: ring,
+		Limiter: limiter, KeyCache: cache, WidgetAssets: widget, Signing: ring,
 		Logger: logger, Version: "test-1.0", Now: func() time.Time { return e.now }, Rand: func() float64 { return e.rand },
 	})
 	return e
@@ -562,10 +603,9 @@ func (f *fakeStore) DominantCanvasProbe(_ context.Context, _, _ string, since ti
 	defer f.mu.Unlock()
 	f.domCalls++
 	f.domSince = since
-	if f.domErr != nil {
-		return "", false, f.domErr
-	}
-	return f.domValue, f.domEstablished, nil
+	// With domErr set the values are still returned, so a caller that ignored
+	// the error would act on them.
+	return f.domValue, f.domEstablished, f.domErr
 }
 
 func (f *fakeStore) CanvasProbeEntropy(_ context.Context, keyID string, since time.Time) (int64, int64, error) {
@@ -662,6 +702,19 @@ func (f *fakeStore) MarkWidgetVerified(_ context.Context, keyID, id string) (sto
 		return *r, nil
 	}
 	return store.WidgetReport{}, store.ErrNotFound
+}
+
+// DeleteVisitorData records the request and answers with deleteFn, or like
+// the store for a selector that matched nothing.
+func (f *fakeStore) DeleteVisitorData(_ context.Context, req store.DeleteRequest) (store.DeletionResult, error) {
+	f.mu.Lock()
+	f.deleteCalls = append(f.deleteCalls, req)
+	fn := f.deleteFn
+	f.mu.Unlock()
+	if fn == nil {
+		return store.DeletionResult{Complete: true}, nil
+	}
+	return fn(req)
 }
 
 func (f *fakeStore) WidgetReportCorrelation(_ context.Context, keyID, id string, window time.Duration) (store.WidgetCorrelation, error) {

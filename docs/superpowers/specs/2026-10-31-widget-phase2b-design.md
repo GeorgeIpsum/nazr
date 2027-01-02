@@ -1,7 +1,7 @@
 # Turnstile-style widget, Phase 2b: interactive step for inconclusive verdicts
 
 Date: 2026-10-31
-Status: approved for planning
+Status: implemented (released in v0.1.0). The reference is [widget.md](../../widget.md#interactive-step).
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md)
 Builds on: [2026-10-30-widget-phase2a-design.md](2026-10-30-widget-phase2a-design.md)
 (shipped 2bac872..7490b8c)

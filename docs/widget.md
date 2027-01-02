@@ -19,7 +19,7 @@ Put the loader tag inside the form you want to protect:
 
 | Attribute | Meaning |
 |---|---|
-| `data-api-key` | Required. The same public key you use for `/thumbmark`. It appears in the frame URL, so it lands in nazr's access logs and browser history, the same exposure as the `x-api-key` header |
+| `data-api-key` | Required. The same public key you use for `/thumbmark`. It appears in the frame URL. nazr's own request log never records a query string; the value still reaches the browser's history and the logs of any proxy, load balancer or CDN in front of nazr |
 | `data-response-field-name` | Name of the hidden input the loader fills with the token. Default `nazr-token` |
 | `data-callback` | Name of a global function called with the token string when a token arrives |
 | `data-error-callback` | Name of a global function called with a reason string when no token can be issued |
@@ -284,7 +284,8 @@ nazr resolves a frame visitor only when it issues a token, in this order:
 - A `vid` can be shared. A match by `fp` is only as unique as `fp`, so an identical device without a ticket gets the `vid` of the first one. That visitor then gets a ticket for the same `vid`, so two identical devices that were matched once keep sharing it, later with `vsrc: "ticket"`, even after their `fp` values differ. No `vsrc` value proves that a `vid` belongs to one device.
 - Frame visitors are separate from page visitors. A `vid` is never a page `visitorId`, and frame visitors do not count in `visitor_count` or the uniqueness score.
 - Without a ticket, `vid` lasts as long as the same `fp` returns within the match window.
-- A frame visitor not seen for `NAZR_VISITOR_MATCH_WINDOW` is deleted.
+- A frame visitor not seen for `NAZR_VISITOR_MATCH_WINDOW` is deleted. A visitor that keeps returning loses each device hash it has not shown within that window, so it holds only the hashes of the last window.
+- A frame visitor can also be deleted on request, by its `vid` or by an `fp` ([operations.md](operations.md#deleting-one-visitors-data)). What then happens to a token and a ticket that name it is under [After a visitor is deleted](#after-a-visitor-is-deleted).
 - If the database fails while resolving, the token is issued without `vid` and `vsrc`.
 
 ### The continuity ticket
@@ -300,6 +301,20 @@ Its limits:
 
 To turn tickets off, set `NAZR_WIDGET_VISITOR_TICKET=false`. nazr then issues and accepts none, the frame stores nothing, and `vid` is found by `fp` only.
 
+### After a visitor is deleted
+
+An operator can delete everything nazr stores about a frame visitor: the visitor, its device hashes and its reports ([operations.md](operations.md#deleting-one-visitors-data)). Neither a token nor a ticket is stored by nazr, so neither can be recalled.
+
+- **A token already issued** keeps verifying offline against the JWKS, with its `fp` and `vid`, until its `exp`: at most `NAZR_WIDGET_TOKEN_TTL`, 5 minutes by default and never more than an hour. **Siteverify refuses it at once** with `invalid-token`, because its report row is gone. A token whose report was pruned by age is refused the same way. No revocation list exists; the exposure is bounded by the token lifetime.
+- **An interactive offer** for a deleted report fails: `POST /widget/interact` finds no report to upgrade.
+- **A token whose report stays while the page's event was deleted** verifies as before, with `correlation.matched: false`.
+- **A ticket already issued** stays valid as a signature until it expires, `NAZR_VISITOR_MATCH_WINDOW` after it was issued. It names a visitor that no longer exists and is therefore ignored. The deleted `vid` stays inside that ticket, in the frame's storage on nazr's origin, until the next ticket replaces it. nazr cannot remove it, and it is never sent to your page.
+- **The next report** from that browser gets a new frame visitor: a new `vid` with `vsrc: "new"`, and a new ticket. The `fp` is the same value as before, because it is computed from the browser. An id is never reused.
+
+Deletion is not opt-out. The browser is recorded again from its next visit.
+
+When a frame visitor is pruned by age and not deleted on request, its reports keep its `visitor_id` and `device_hash` until they are pruned themselves under `NAZR_EVENT_RETENTION`.
+
 ## Bind a token to your request
 
 A bound value ties a token to one request or session of yours. nazr signs it into the token as the `bind` claim and does nothing else with it: it is not a lookup key and is compared with nothing.
@@ -307,7 +322,7 @@ A bound value ties a token to one request or session of yours. nazr signs it int
 Pass it as `bind` to `getDeviceProof`, or as the `b` parameter when you build the frame URL yourself (`/widget/v1/frame?k=<key>&b=<value>`). The script-tag loader has no attribute for it.
 
 - **Format:** 1 to 128 characters from `A-Z a-z 0-9 . _ ~ -`, `^[A-Za-z0-9._~-]{1,128}$`.
-- **What to put there:** a hash of a nonce that your backend issued for this request or session. Never a secret, and not the nonce itself. The value is in the frame URL, so it can reach access logs and the browser's history, the same exposure as the API key.
+- **What to put there:** a hash of a nonce that your backend issued for this request or session. Never a secret, and not the nonce itself. The value is in the frame URL. nazr's own request log never records a query string; the value still reaches the browser's history and the logs of any proxy, load balancer or CDN in front of nazr, the same exposure as the API key.
 - **It cannot change later.** The value is part of the signed challenge. The report and interact bodies have no field for it, and the interactive step keeps it.
 - **An invalid value is refused, not dropped.** The frame route answers `400` and serves no frame when `b` is empty, repeated or malformed, or when the URL's query string does not parse. The route sends no CORS headers, so a page script cannot read that status. `getDeviceProof` checks the value first: it logs a console error, loads no frame and uses the fallback.
 - **It is unrelated to `data-nonce`**, which stays ignored, and to the challenge id that the loader exposes as `nonce`.
@@ -384,7 +399,7 @@ A token earned through the interactive step has `"verdict": "interactive"` and a
 
 - An expired token is rejected before it is spent, so it cannot burn the row.
 - `remoteip-mismatch` still returns `hostname`, `verdict`, `correlation`, `classification`, `signals` and the device fields with `success: false`, and the token is spent. Treat it as a failure.
-- Siteverify shares the key's rate-limit bucket (`rate_limit_per_minute`) with page traffic, so budget for it.
+- Siteverify shares the key's rate-limit bucket (`rate_limit_per_minute`) with page traffic, so budget for it. One client can exhaust that bucket for everyone: see [Rate limits and storage](#rate-limits-and-storage).
 - A store failure before the token is spent answers 503 `store_unavailable`, and a retry with the same token works. `correlation` is absent when nazr could not compute it after spending the token; the rest of the answer is unaffected.
 - On success and on `remoteip-mismatch`, `hostname` is always present (`""` when nazr did not observe the embedding origin) and `signals` is always an object (`{}` when empty).
 - `fingerprint`, `visitor_id`, `visitor_source` and `bind` are the token's `fp`, `vid`, `vsrc` and `bind`. nazr reads them from the stored report, and they normally equal the claims. Each is absent when the report has none.
@@ -754,7 +769,9 @@ The frame document is served with `Content-Security-Policy: frame-ancestors` set
 
 Reports and siteverify calls count against the key's `rate_limit_per_minute` together with `/thumbmark` calls. Each page view makes one of each of the first two, plus one siteverify per protected action, so budget accordingly. Each `getDeviceProof` call makes one report.
 
-Reports are stored with the same privacy settings as events: `NAZR_STORE_IP` controls the raw address and `NAZR_STORE_COMPONENTS` whether the merged components are kept. They are pruned under `NAZR_EVENT_RETENTION`. A report also stores its device hash, frame visitor id and bound value. Frame visitors are pruned once they have not been seen for `NAZR_VISITOR_MATCH_WINDOW`.
+The budget is per key, not per visitor, and nazr has no limit per client address on these routes. The API key is public: it is in your page and in the frame's URL. One client that holds it can spend the whole budget of the key. Until the clock minute ends, every other visitor's `/thumbmark` call and report are answered 429, and so are your backend's siteverify calls, so a protected action cannot be verified during that time. Origin scoping does not prevent it, because a client outside a browser can send any `Origin`. Two mitigations exist today: a higher rate, and a per-address rate limit in front of nazr, at an edge or a firewall. A key's `rate_limit_per_minute` is set when the key is created and cannot be changed afterwards, so a higher rate means a new key, or a higher `NAZR_DEFAULT_RATE_LIMIT` for a key that has no rate of its own; it only raises what an attacker must send. Decide beforehand what your backend does when siteverify answers 429.
+
+Reports are stored with the same privacy settings as events: `NAZR_STORE_IP` controls the raw address and `NAZR_STORE_COMPONENTS` whether the merged components are kept. They are pruned under `NAZR_EVENT_RETENTION`. A report also stores its device hash, frame visitor id and bound value. Frame visitors are pruned once they have not been seen for `NAZR_VISITOR_MATCH_WINDOW`; a report keeps the `visitor_id` and `device_hash` of a pruned frame visitor until the report itself is pruned.
 
 ## Serving the assets
 

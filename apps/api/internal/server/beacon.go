@@ -70,9 +70,11 @@ func (s *server) handleBeacon(w http.ResponseWriter, r *http.Request) {
 		seen, err := s.Store.HasRecentEvent(sctx, ipintel.Identifier(addr, s.Cfg.IPHashSalt), tm, now.Add(-beaconEventWindow))
 		switch {
 		case err != nil:
+			storeErrorsTotal.WithLabelValues(opHasRecentEvent).Inc()
 			s.Logger.Warn("server: beacon event check failed", "err", err, "request_id", requestIDFrom(ctx))
 		case seen:
 			if err := s.Store.RecordUAJA4(sctx, ja4, ua.Family(b.UA), now); err != nil {
+				storeErrorsTotal.WithLabelValues(opRecordUAJA4).Inc()
 				s.Logger.Warn("server: record ua/ja4 observation failed", "err", err, "request_id", requestIDFrom(ctx))
 			}
 		}

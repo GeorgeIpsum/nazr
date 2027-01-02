@@ -1,7 +1,7 @@
 # Device proof: identifiers in the widget token and a function-call API
 
 Date: 2026-12-29
-Status: draft for the owner's review
+Status: implemented (released in v0.2.0). The reference is [widget.md](../../widget.md#device-identifiers).
 Parent spec: [2026-10-21-nazr-design.md](2026-10-21-nazr-design.md)
 Builds on: [2026-10-30-widget-phase2a-design.md](2026-10-30-widget-phase2a-design.md), [2026-10-31-widget-phase2b-design.md](2026-10-31-widget-phase2b-design.md)
 

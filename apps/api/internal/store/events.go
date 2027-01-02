@@ -31,7 +31,11 @@ func nullJSON(m json.RawMessage) any {
 	return []byte(m)
 }
 
-// InsertEvent stores an event.
+// InsertEvent stores an event while its visitor exists under the key. It
+// holds a key-share lock on the visitor row for the insert, so a deletion of
+// the visitor either waits for it and then removes the event, or comes first,
+// after which nothing is inserted. An event whose visitor is gone is not
+// stored, and that is not an error.
 func (s *Store) InsertEvent(ctx context.Context, e Event) error {
 	var ip, ja3, probe, cohort, nonce, edgeTrusted, clientPort, edgeTLS any
 	if e.IP != nil {
@@ -62,8 +66,9 @@ func (s *Store) InsertEvent(ctx context.Context, e Event) error {
 		`INSERT INTO events (id, api_key_id, visitor_id, thumbmark, client_hash, ip, ip_hash,
 		   ja4, h2fp, user_agent, path, classification, signals, components, metadata, created_at, ja3_hash, canvas_probe, cohort, nonce,
 		   edge_trusted, client_port, edge_tls)
-		 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
-		   $21, $22, $23)`,
+		 SELECT $1, $2::uuid, $3, $4, $5, $6::inet, $7, $8, $9, $10, $11, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb,
+		   $16::timestamptz, $17, $18, $19, $20, $21::boolean, $22::integer, $23
+		 FROM visitors WHERE id = $3 AND api_key_id = $2::uuid FOR KEY SHARE`,
 		e.ID, e.APIKeyID, e.VisitorID, e.Thumbmark, e.ClientHash, ip, e.IPHash,
 		e.JA4, e.H2FP, e.UserAgent, e.Path,
 		nullJSON(e.Classification), nullJSON(e.Signals), nullJSON(e.Components), nullJSON(e.Metadata),

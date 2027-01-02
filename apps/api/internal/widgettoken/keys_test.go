@@ -160,23 +160,44 @@ func TestRunLogsRefreshFailure(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	refreshed := make(chan struct{}, 1)
 	kr := NewKeyring(func(context.Context) ([]store.SigningKey, error) {
-		cancel()
+		refreshed <- struct{}{}
 		return nil, errors.New("db down")
 	})
+	// The test owns the tick channel, so no clock is involved: one tick is
+	// one refresh, and a second tick is taken only after the first refresh
+	// (and its log line) is finished.
+	tick := make(chan time.Time)
 	done := make(chan struct{})
 	go func() {
-		kr.Run(ctx, 20*time.Millisecond)
+		kr.run(ctx, tick)
 		close(done)
 	}()
+	tick <- time.Time{}
+	<-refreshed
+	cancel()
+	<-done
 	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not return")
+	case <-refreshed:
+		t.Fatal("refresh ran more than once for one tick")
+	default:
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 1 || !strings.Contains(lines[0], "level=WARN") ||
 		!strings.Contains(lines[0], "signing key refresh failed") || !strings.Contains(lines[0], "db down") {
 		t.Fatalf("log %q", buf.String())
 	}
+}
+
+// Run itself only adds the ticker; with a cancelled context it returns
+// without a refresh, however long the interval.
+func TestRunStopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	kr := NewKeyring(func(context.Context) ([]store.SigningKey, error) {
+		t.Error("refresh ran after cancel")
+		return nil, nil
+	})
+	kr.Run(ctx, time.Hour)
 }

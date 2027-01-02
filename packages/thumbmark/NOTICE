@@ -1,0 +1,143 @@
+@nazr/thumbmark
+===============
+
+@nazr/thumbmark is the browser client of nazr, a self-hostable browser
+fingerprinting service (https://github.com/GeorgeIpsum/nazr). It is a fork of
+ThumbmarkJS. This NOTICE says which licence covers which part of the package.
+It is a record of facts and is not legal advice.
+
+The package's "license" field is the SPDX expression "GPL-3.0-only AND MIT":
+both licences below apply, each to the part named for it, and the package as
+a whole is distributed under the GNU General Public License, version 3.
+
+
+1. Upstream ThumbmarkJS: MIT
+----------------------------
+
+  Upstream:  https://github.com/thumbmarkjs/thumbmarkjs
+  Tag:       the one named in the file UPSTREAM (v1.14.0)
+  Licence:   MIT, Copyright (c) 2024 Ilkka
+  Text:      LICENSE.upstream (the same text as the LICENSE file at that
+             upstream tag)
+
+  The code taken from upstream remains under the MIT licence. Every file
+  under src/ that is not named in section 2 came from upstream. The files
+  that section 2 lists as changed hold upstream code together with nazr's
+  changes.
+
+  When the upstream files were imported, nazr's formatter and linter (Biome)
+  rewrote them with its automatic fixes: layout, import order, "import type",
+  "let" to "const" and the like. A file that section 2 does not name differs
+  from upstream's file at that tag by that rewrite only.
+
+  Two upstream files name their own origin:
+
+  - src/utils/hash.ts says: "This code is taken from
+    https://github.com/LinusU/murmur-128/blob/master/index.js". murmur-128
+    declares the MIT licence in its package.json and has no licence file
+    (https://github.com/LinusU/murmur-128).
+
+  - src/utils/stableStringify.ts says: "Based on fast-json-stable-stringify
+    by Evgeny Poberezkin". That project is MIT, Copyright (c) 2017 Evgeny
+    Poberezkin, Copyright (c) 2013 James Halliday
+    (https://github.com/epoberezkin/fast-json-stable-stringify/blob/master/LICENSE).
+
+
+2. nazr additions and changes: GPL-3.0
+--------------------------------------
+
+  Licence:   GNU General Public License, version 3
+  Text:      LICENSE
+
+  The additions and changes made in the nazr repository are under the GNU
+  General Public License, version 3. They are:
+
+  - files added by nazr:
+      src/components/clienthints/index.ts
+      src/components/clientrects/index.ts
+      src/components/mediaqueries/index.ts
+      src/components/privacy/index.ts
+      src/components/webgpu/index.ts
+      src/utils/canvasProbe.ts
+      src/utils/endpoints.ts
+
+  - nazr's changes to these upstream files:
+      src/factory.ts
+      src/functions/api.ts
+      src/functions/index.ts
+      src/index.ts
+      src/options.ts
+      src/utils/collect.ts
+      src/utils/log.ts
+
+  - the removal of upstream's src/utils/experimental.ts.
+
+  Upstream's src/utils/observations.ts (in upstream from v1.13.0) is not
+  included: the fork was never given that file, and the lines that use it
+  in the upstream files listed above are left out. The file UPSTREAM.exclude
+  in the nazr repository names what the fork adds and what it refuses.
+
+  The git history of the nazr repository, from the commit that imported the
+  upstream tag onwards, is the exact record of these changes. The command
+  "pnpm --filter @nazr/thumbmark upstream:diff" in that repository prints
+  them as a diff against upstream.
+
+  Outside src/: package.json is upstream's with nazr's changes. README.md,
+  UPSTREAM and this NOTICE were written for nazr.
+
+
+3. Built files
+--------------
+
+  The bundles in dist/ (thumbmark.esm.js, thumbmark.cjs, thumbmark.umd.js)
+  and the type declarations are built from the files in sections 1 and 2
+  together, so both licences apply to them. They bundle no other npm
+  package. thumbmark.esm.js and thumbmark.cjs are minified, and their source
+  maps hold the source they were built from. thumbmark.umd.js is obfuscated
+  and has no source map; it also holds helper code that the obfuscator wrote
+  into it (section 4). None of the three carries a licence header of its
+  own.
+
+  The source the bundles are built from is in src/ of this package, without
+  the unit tests. The build configuration, the obfuscation options
+  (scripts/obfuscate.mjs), the tests and the history are in the nazr
+  repository, under packages/thumbmark, at the tag of the release.
+
+
+4. Code written into dist/thumbmark.umd.js by the obfuscator
+------------------------------------------------------------
+
+  thumbmark.umd.js is produced by javascript-obfuscator 5.12.1
+  (https://github.com/javascript-obfuscator/javascript-obfuscator). The
+  obfuscator writes helper code of its own into the file: the routines that
+  decode the string array, and the self-defending and debug-protection
+  routines. No file named in sections 1 and 2 is the source of that code.
+  thumbmark.esm.js and thumbmark.cjs are not obfuscated and hold none of it.
+
+  javascript-obfuscator declares the licence BSD-2-Clause in its
+  package.json. Its README says "Copyright (C) 2016-2026 Timofei Kachalov".
+  Its file LICENSE.BSD has no copyright line and reads:
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+      * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+      * Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in the
+        documentation and/or other materials provided with the distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+    ARE DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+    DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+    (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+    ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+    (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+    THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+  Whether these conditions reach the helper code in an obfuscated file is
+  not settled here. The text is reproduced so that it travels with the file
+  in either case.

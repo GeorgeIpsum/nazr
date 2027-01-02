@@ -57,7 +57,7 @@ func runMain(m *testing.M) (code int) {
 }
 
 // newStore returns a migrated store on a fresh database.
-func newStore(t *testing.T) *Store {
+func newStore(t testing.TB) *Store {
 	t.Helper()
 	s := newUnmigrated(t)
 	if err := s.Migrate(context.Background()); err != nil {
@@ -66,7 +66,7 @@ func newStore(t *testing.T) *Store {
 	return s
 }
 
-func newUnmigrated(t *testing.T) *Store {
+func newUnmigrated(t testing.TB) *Store {
 	t.Helper()
 	if dbErr != nil {
 		if os.Getenv("NAZR_TEST_REQUIRE_DB") == "1" {
@@ -107,10 +107,32 @@ func newUnmigrated(t *testing.T) *Store {
 
 func newID() string { return ulid.Make().String() }
 
+// newVisitor creates a page visitor under keyID and returns its id. An event
+// is stored only while its visitor exists, so a test that inserts an event
+// needs one.
+func newVisitor(t testing.TB, s *Store, keyID string) string {
+	t.Helper()
+	id := newID()
+	ensureVisitor(t, s, keyID, id)
+	return id
+}
+
+// ensureVisitor creates the page visitor id under keyID unless it exists.
+func ensureVisitor(t testing.TB, s *Store, keyID, id string) {
+	t.Helper()
+	if _, err := s.pool.Exec(context.Background(),
+		`WITH v AS (
+		   INSERT INTO visitors (id, api_key_id, first_seen, last_seen) VALUES ($1, $2::uuid, now(), now())
+		   ON CONFLICT (id) DO NOTHING RETURNING 1)
+		 UPDATE api_keys SET visitor_count = visitor_count + 1 WHERE id = $2::uuid AND EXISTS (SELECT 1 FROM v)`, id, keyID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // latestMigration is the highest migration in migrations/ (initial schema plus
 // the widget, widget-challenge, widget-interaction, signing-activation,
-// device-proof and edge migrations).
-const latestMigration = 7
+// device-proof, edge, deletion and deletion-index migrations).
+const latestMigration = 9
 
 func TestVisitorCountIncrement(t *testing.T) {
 	s := newStore(t)
@@ -423,12 +445,12 @@ func TestInsertEventAndPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	n, err := s.Prune(ctx, now.Add(-24*time.Hour), now.Add(-24*time.Hour), time.Time{}, 1)
-	if err != nil || n != 2 {
-		t.Fatalf("prune: %d %v", n, err)
+	if err != nil || n != (PruneResult{Events: 2}) {
+		t.Fatalf("prune: %+v %v", n, err)
 	}
 	n, err = s.Prune(ctx, now.Add(time.Minute), now.Add(time.Minute), time.Time{}, 10)
-	if err != nil || n != 3 { // 1 event + 2 logs
-		t.Fatalf("prune2: %d %v", n, err)
+	if err != nil || n != (PruneResult{Events: 1, ClientLogs: 2}) {
+		t.Fatalf("prune2: %+v %v", n, err)
 	}
 }
 
@@ -437,7 +459,7 @@ func TestHasRecentEvent(t *testing.T) {
 	ctx := context.Background()
 	k, _ := s.CreateKey(ctx, NewKey{Hash: "e", Prefix: "eeeeeeee"})
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if err := s.InsertEvent(ctx, Event{ID: newID(), APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm",
+	if err := s.InsertEvent(ctx, Event{ID: newID(), APIKeyID: k.ID, VisitorID: newVisitor(t, s, k.ID), Thumbmark: "tm",
 		IPHash: "iph", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
@@ -531,11 +553,11 @@ func TestInsertEventCanvasProbeCohort(t *testing.T) {
 	k, _ := s.CreateKey(ctx, NewKey{Hash: "cp", Prefix: "cpcpcpcp"})
 	now := time.Now().UTC()
 	withID, withoutID := newID(), newID()
-	if err := s.InsertEvent(ctx, Event{ID: withID, APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm",
+	if err := s.InsertEvent(ctx, Event{ID: withID, APIKeyID: k.ID, VisitorID: newVisitor(t, s, k.ID), Thumbmark: "tm",
 		IPHash: "iph", CanvasProbe: "deadbeef", Cohort: "chrome|chrome", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InsertEvent(ctx, Event{ID: withoutID, APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm",
+	if err := s.InsertEvent(ctx, Event{ID: withoutID, APIKeyID: k.ID, VisitorID: newVisitor(t, s, k.ID), Thumbmark: "tm",
 		IPHash: "iph", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
@@ -557,11 +579,11 @@ func TestEdgeColumnsOnEvents(t *testing.T) {
 	now := time.Now().UTC()
 	no := false
 	set, unset := newID(), newID()
-	if err := s.InsertEvent(ctx, Event{ID: set, APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm", IPHash: "iph",
+	if err := s.InsertEvent(ctx, Event{ID: set, APIKeyID: k.ID, VisitorID: newVisitor(t, s, k.ID), Thumbmark: "tm", IPHash: "iph",
 		EdgeTrusted: &no, ClientPort: 46532, EdgeTLS: "TLSv1.3:TLS_AES_128_GCM_SHA256:sessionResumed", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.InsertEvent(ctx, Event{ID: unset, APIKeyID: k.ID, VisitorID: newID(), Thumbmark: "tm", IPHash: "iph", CreatedAt: now}); err != nil {
+	if err := s.InsertEvent(ctx, Event{ID: unset, APIKeyID: k.ID, VisitorID: newVisitor(t, s, k.ID), Thumbmark: "tm", IPHash: "iph", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	var trusted bool
@@ -580,7 +602,7 @@ func TestEdgeColumnsOnEvents(t *testing.T) {
 func seedProbes(t *testing.T, s *Store, keyID, cohort string, probe string, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		if err := s.InsertEvent(context.Background(), Event{ID: newID(), APIKeyID: keyID, VisitorID: newID(), Thumbmark: "tm",
+		if err := s.InsertEvent(context.Background(), Event{ID: newID(), APIKeyID: keyID, VisitorID: newVisitor(t, s, keyID), Thumbmark: "tm",
 			IPHash: "iph", CanvasProbe: probe, Cohort: cohort, CreatedAt: time.Now().UTC()}); err != nil {
 			t.Fatal(err)
 		}
@@ -615,6 +637,7 @@ func TestCanvasProbeEntropy(t *testing.T) {
 	now := time.Now().UTC()
 	ins := func(keyID, visitor, probe string, at time.Time) {
 		t.Helper()
+		ensureVisitor(t, s, keyID, visitor)
 		if err := s.InsertEvent(ctx, Event{ID: newID(), APIKeyID: keyID, VisitorID: visitor, Thumbmark: "tm",
 			IPHash: "iph", CanvasProbe: probe, CreatedAt: at}); err != nil {
 			t.Fatal(err)

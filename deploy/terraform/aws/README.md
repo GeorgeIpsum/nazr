@@ -23,9 +23,10 @@ client ──TCP 443/80──▶ NLB (public subnets, cross-zone, client IP pres
 | `modules/network` | VPC `10.0.0.0/16`, 2 public + 2 private subnets in two AZs, one NAT gateway, interface endpoints for ECR (api, dkr), Secrets Manager and CloudWatch Logs, S3 gateway endpoint. Skipped when `vpc_id` is set |
 | `modules/database` | RDS PostgreSQL 17, a secret holding the composed `NAZR_DATABASE_URL` (`sslmode=require`), optional single-node ElastiCache Redis, one security group open only to the task security group |
 | `modules/cert` | ACME account + certificate (Route53 DNS-01, `min_days_remaining = 30`), stored as two secrets (chain, key). Skipped when `certificate_pem` is set; the root then stores the given PEMs in the same two-secret shape |
-| `modules/service` | Optional ECR repository, ECS cluster, CloudWatch log group (30 days), IAM roles, Fargate task definition, service, NLB with TCP 443/80 listeners, Route53 `A` alias, security groups, optional EFS for `/data` |
+| `modules/service` | Optional ECR repository, ECS cluster, CloudWatch log group (`log_retention_days`, 30 by default), IAM roles, Fargate task definition, service, NLB with TCP 443/80 listeners, Route53 `A` alias, security groups, optional EFS for `/data` |
 | `examples/minimal` | Everything created by the module |
 | `examples/existing-vpc` | Uses your VPC and subnets, with Redis enabled |
+| `tests` | `terraform test` runs that plan against mocked providers: defaults, the container's secrets, the IAM statement and variable validation |
 
 ## Inputs
 
@@ -41,6 +42,10 @@ client ──TCP 443/80──▶ NLB (public subnets, cross-zone, client IP pres
 | `cpu` / `memory` | `512` / `1024` | Fargate task size |
 | `db_instance_class` | `db.t4g.micro` | RDS class |
 | `db_allocated_storage` | `20` | GiB |
+| `db_multi_az` | `false` | RDS standby in a second AZ with automatic failover; about twice the instance cost. On an existing instance RDS makes the change in the next maintenance window: the module does not set `apply_immediately` |
+| `db_deletion_protection` | `false` | RDS deletion protection. Turn it on for real data; turn it off again, with an apply, before `terraform destroy` |
+| `db_backup_retention_days` | `7` | Days of automated RDS backups, 0 to 35; `0` turns them off. On an existing instance, turning backups on or off waits for the next maintenance window |
+| `log_retention_days` | `30` | Days CloudWatch Logs keeps the task logs; one of the values CloudWatch accepts, `0` keeps them forever |
 | `enable_redis` | `false` | Single-node ElastiCache Redis, sets `NAZR_REDIS_URL` |
 | `redis_node_type` | `cache.t4g.micro` | |
 | `maxmind_account_id` | `""` | GeoLite2 account; empty disables GeoLite2 |
@@ -60,6 +65,8 @@ client ──TCP 443/80──▶ NLB (public subnets, cross-zone, client IP pres
 | `task_ingress_cidrs` | `[]` | Empty: tasks admit 8443/8080 from the NLB security group. Non-empty: CIDR rules instead (fallback `["0.0.0.0/0", "::/0"]`) |
 | `wait_for_steady_state` | `true` | `apply` waits (up to 20 min) for healthy tasks and fails on a crash-looping deployment |
 | `extra_env` | `{}` | Extra plain `NAZR_*` environment; overrides module values. No secrets |
+| `extra_secrets` | `{}` | Extra secret environment: variable name to a Secrets Manager secret ARN, optionally followed by `:<json-key>::`. See [Secret settings](#secret-settings) |
+| `generate_ip_hash_salt` | `false` | Generate `NAZR_IP_HASH_SALT`, store it in Secrets Manager and inject it. Turn it on when creating a deployment; see [Secret settings](#secret-settings) before turning it on for one that has data |
 | `tags` | `{}` | Added to every resource, plus `app = "nazr"` |
 
 ## Outputs
@@ -71,13 +78,55 @@ client ──TCP 443/80──▶ NLB (public subnets, cross-zone, client IP pres
 | `ecs_cluster_name` / `ecs_service_name` | For `aws ecs` commands |
 | `ecr_repository_url` | Set only when `image` is a bare tag |
 | `admin_token_secret_arn` | Secret holding the admin token (the value is never output) |
+| `ip_hash_salt_secret_arn` | Secret holding the generated salt; empty unless `generate_ip_hash_salt` is true |
 | `first_key_command` | `aws ecs execute-command ... /nazr keys create --label first` for the first running task |
 
 ## Container configuration
 
 Environment: `NAZR_TLS_MODE=terminate`, `NAZR_DATA_DIR` (`/tmp/nazr`, or `/data` with EFS), `NAZR_EVENT_RETENTION`, `NAZR_CORS_ORIGINS`, `NAZR_METRICS_ADDR=127.0.0.1:9090` (metrics stay inside the task), `NAZR_REDIS_URL` when Redis is enabled (it carries no credential), then `extra_env`.
 
-Secrets (Secrets Manager `valueFrom`): `NAZR_DATABASE_URL`, `NAZR_TLS_CERT_PEM`, `NAZR_TLS_KEY_PEM`, `NAZR_ADMIN_TOKEN`, and `NAZR_MAXMIND_ACCOUNT_ID` / `NAZR_MAXMIND_LICENSE_KEY` (keys of one JSON secret) when MaxMind is configured. `NAZR_ACME_*` is not used: Terraform owns the certificate.
+Secrets (Secrets Manager `valueFrom`): `NAZR_DATABASE_URL`, `NAZR_TLS_CERT_PEM`, `NAZR_TLS_KEY_PEM`, `NAZR_ADMIN_TOKEN`, `NAZR_MAXMIND_ACCOUNT_ID` / `NAZR_MAXMIND_LICENSE_KEY` (keys of one JSON secret) when MaxMind is configured, `NAZR_IP_HASH_SALT` when `generate_ip_hash_salt` is true, then `extra_secrets`. `NAZR_ACME_*` is not used: Terraform owns the certificate.
+
+## Secret settings
+
+`extra_env` values are plain text in the task definition, readable by anyone who can describe it. A setting that is a secret goes through `extra_secrets` instead: you create the Secrets Manager secret, and the module references it from the task definition and lets the task execution role read it (`secretsmanager:GetSecretValue` on exactly the listed secrets).
+
+```hcl
+extra_secrets = {
+  NAZR_JA4DB_TOKEN = "arn:aws:secretsmanager:us-east-1:123456789012:secret:nazr/ja4db-AbCdEf"
+}
+```
+
+- A value is the secret's full ARN, with its six-character suffix. Append `:<json-key>::` to inject one key of a JSON secret (`...:secret:nazr/settings-AbCdEf:ja4db_token::`). The two trailing colons are required: a key without them is rejected.
+- The six secrets the module sets itself (`NAZR_DATABASE_URL`, `NAZR_TLS_CERT_PEM`, `NAZR_TLS_KEY_PEM`, `NAZR_ADMIN_TOKEN`, `NAZR_MAXMIND_ACCOUNT_ID`, `NAZR_MAXMIND_LICENSE_KEY`) are rejected here.
+- A name that is also in `extra_env`, or among the module's plain variables, is delivered as the secret only: ECS refuses a task definition that has a name in both lists.
+- The secret must use the AWS-managed Secrets Manager key. The execution role gets no `kms:Decrypt`, so a secret encrypted with a customer-managed key cannot be read. Parameter Store ARNs are not accepted.
+- Tasks read a secret when they start. After changing a secret's value, roll the service with `aws ecs update-service ... --force-new-deployment`.
+
+### The IP hash salt
+
+`NAZR_IP_HASH_SALT` is the salt in `ip_identifier` and in every stored IP hash. It is empty unless you set it, and an unsalted hash of an IPv4 address can be reversed by trying all of them. `generate_ip_hash_salt = true` creates a random 48-character salt, stores it in a Secrets Manager secret (`ip_hash_salt_secret_arn`) and injects it. The value also sits in the Terraform state, like the admin token.
+
+It is off by default because the salt must not change once a deployment has data: turning it on for a running deployment changes every `ip_identifier` and stops stored hashes from matching new ones, once. Turn it on in the first apply and leave it on. Turning it off again, or replacing the `random_password`, changes the identifiers a second time. To use a salt you already have, leave it off and put the secret's ARN in `extra_secrets` as `NAZR_IP_HASH_SALT`; setting both is rejected. So is turning it on while `extra_env` holds a `NAZR_IP_HASH_SALT`: the generated salt would take the place of the one in use.
+
+### Privacy and widget settings
+
+These are plain settings, so they go in `extra_env`:
+
+```hcl
+generate_ip_hash_salt = true
+extra_env = {
+  NAZR_STORE_IP      = "hash"                     # store only the salted hash of the client IP
+  NAZR_WIDGET_ISSUER = "https://nazr.example.com" # the iss claim of widget tokens
+}
+```
+
+- `NAZR_STORE_IP=hash` stores the salted hash in place of the address, in events and widget reports. Set a salt with it. Under `hash`, `siteverify` compares `remoteip` by its salted identifier, which is one more reason the salt must stay the same.
+- `NAZR_WIDGET_ISSUER` is the `iss` claim of the [widget](../../../docs/widget.md)'s tokens. Unset, nazr derives it from each request's `Host` header. Set it to `https://<domain>` in production.
+- The image must embed the widget, or the `/widget/v1/*` routes return 404: the released image does; for your own build see the ECR steps in [docs/deploy-aws.md](../../../docs/deploy-aws.md#prerequisites).
+- The widget's signing keys and their HMAC secrets are stored in PostgreSQL, so whoever can read the database can mint tokens. See [the trust boundary](../../../docs/widget.md#trust-boundary-and-deployment).
+
+All settings are in [docs/configuration.md](../../../docs/configuration.md).
 
 ## Ports
 
@@ -118,8 +167,11 @@ for d in deploy/terraform/aws deploy/terraform/aws/examples/minimal deploy/terra
   terraform -chdir=$d init -backend=false -input=false >/dev/null && terraform -chdir=$d validate
 done
 terraform -chdir=deploy/terraform/aws fmt -check -recursive
+terraform -chdir=deploy/terraform/aws test
 tflint --chdir=deploy/terraform/aws --init
 tflint --chdir=deploy/terraform/aws --recursive --config "$PWD/deploy/terraform/aws/.tflint.hcl"
 ```
+
+`terraform test` plans the root and the `database` and `service` modules against mocked providers (`tests/*.tftest.hcl`). It needs no AWS account and creates nothing, and it needs the `init` above, which also installs the modules the tests load. It checks what the configuration computes, not that AWS accepts it: only an apply shows that.
 
 Pass `--config` with an absolute path: in `--recursive` mode tflint otherwise looks for `.tflint.hcl` in each module directory and silently skips the AWS ruleset there.

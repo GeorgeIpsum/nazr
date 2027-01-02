@@ -82,15 +82,15 @@ resource "aws_db_instance" "this" {
   db_subnet_group_name   = aws_db_subnet_group.this.name
   vpc_security_group_ids = [aws_security_group.this.id]
   publicly_accessible    = false
-  multi_az               = false
+  multi_az               = var.multi_az
 
-  backup_retention_period    = 7
+  backup_retention_period    = var.backup_retention_days
   auto_minor_version_upgrade = true
   copy_tags_to_snapshot      = true
 
-  # Deliberately off so `terraform destroy` works for evaluation stacks.
+  # Off by default so `terraform destroy` works for evaluation stacks.
   # Turn it on (and keep the final snapshot) for anything holding real data.
-  deletion_protection       = false
+  deletion_protection       = var.deletion_protection
   skip_final_snapshot       = false
   final_snapshot_identifier = "${var.name}-final"
 

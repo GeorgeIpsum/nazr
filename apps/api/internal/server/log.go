@@ -52,13 +52,15 @@ func (s *server) handleLog(w http.ResponseWriter, r *http.Request) {
 	if plain := r.Header.Get("x-api-key"); plain != "" {
 		k, err := auth.LookupKey(sctx, s.KeyCache, s.Store, plain)
 		if err != nil {
+			storeErrorsTotal.WithLabelValues(opLogKeyLookup).Inc()
 			s.Logger.Warn("server: log key lookup failed", "err", err, "request_id", requestIDFrom(ctx))
-		} else if k != nil && k.RevokedAt == nil {
+		} else if noteKey(r, k); k != nil && k.RevokedAt == nil {
 			id := k.ID
 			keyID = &id
 		}
 	}
 	if err := s.Store.InsertClientLog(sctx, keyID, json.RawMessage(data)); err != nil {
+		storeErrorsTotal.WithLabelValues(opInsertClientLog).Inc()
 		s.Logger.Warn("server: insert client log failed", "err", err, "request_id", requestIDFrom(ctx))
 	}
 }

@@ -77,7 +77,7 @@ func (s *Store) ListKeys(ctx context.Context) ([]APIKey, error) {
 // RevokeKey marks a key revoked. Already-revoked keys succeed; unknown IDs
 // return ErrNotFound.
 func (s *Store) RevokeKey(ctx context.Context, id string) error {
-	if !validUUID(id) {
+	if !ValidUUID(id) {
 		return ErrNotFound
 	}
 	tag, err := s.pool.Exec(ctx,
@@ -110,7 +110,7 @@ func (s *Store) TouchKey(ctx context.Context, id string) error {
 	if v, ok := s.touched.Load(id); ok && now.Sub(v.(time.Time)) < time.Minute {
 		return nil
 	}
-	if !validUUID(id) {
+	if !ValidUUID(id) {
 		return ErrNotFound
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = $2 WHERE id = $1::uuid`, id, now); err != nil {
@@ -121,9 +121,7 @@ func (s *Store) TouchKey(ctx context.Context, id string) error {
 }
 
 // ValidUUID reports whether id is a canonical UUID string.
-func ValidUUID(id string) bool { return validUUID(id) }
-
-func validUUID(id string) bool {
+func ValidUUID(id string) bool {
 	if len(id) != 36 {
 		return false
 	}
@@ -144,7 +142,7 @@ func validUUID(id string) bool {
 // SetKeySecret stores the hash and display prefix of a key's verify secret,
 // replacing any earlier one. Unknown IDs return ErrNotFound.
 func (s *Store) SetKeySecret(ctx context.Context, id, hash, prefix string) error {
-	if !validUUID(id) {
+	if !ValidUUID(id) {
 		return ErrNotFound
 	}
 	tag, err := s.pool.Exec(ctx,
