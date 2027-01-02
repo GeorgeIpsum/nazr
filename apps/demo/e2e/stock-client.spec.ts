@@ -25,7 +25,13 @@ for (const version of STOCK_VERSIONS) {
     expect(
       urls.some((u) => u.includes(`cdn.jsdelivr.net/npm/@thumbmarkjs/thumbmarkjs@${version}/`)),
     ).toBe(true);
-    expect(urls.filter((u) => u.includes("thumbmarkjs.com"))).toEqual([]);
+    // Nothing went to the hosted API or any other thumbmarkjs.com host.
+    expect(
+      urls.filter((u) => {
+        const host = new URL(u).hostname;
+        return host === "thumbmarkjs.com" || host.endsWith(".thumbmarkjs.com");
+      }),
+    ).toEqual([]);
   });
 }
 
